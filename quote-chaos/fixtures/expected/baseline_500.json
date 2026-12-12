@@ -1,0 +1,16 @@
+{
+  "note": "Synthetic baseline expectations for 500 x 3-ply 10x8x4 boxes in Jaipur",
+  "requiredQty": 500,
+  "decision": "CLARIFICATION_FIRST",
+  "firstCall": "Om Cartons",
+  "backup": "Nilgiri Boxes",
+  "breakEvenHeadroom": 1150,
+  "suppliers": {
+    "Om Cartons": { "knownTotal": 6500, "completeness": "complete", "comparable": true },
+    "Nilgiri Boxes": { "estimatedTotal": 7650, "completeness": "estimated", "comparable": true },
+    "Arya Corrugators": { "estimatedTotal": 7929.6, "completeness": "estimated", "comparable": true },
+    "Pinnacle Pack Solutions": { "payableBeforeUnquoted": 8850, "completeness": "partial", "comparable": false },
+    "Kaveri Packwell": { "payableBeforeUnquoted": 16520, "surplusQty": 500, "cashOutlayPerRequiredBox": 33.04, "completeness": "partial", "comparable": false },
+    "Sharma Traders": { "preTaxSubtotal": 6000, "estimatedTotal": null, "completeness": "partial", "comparable": false }
+  }
+}

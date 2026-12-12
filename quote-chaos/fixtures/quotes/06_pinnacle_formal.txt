@@ -1,0 +1,12 @@
+[SYNTHETIC TEST DATA - Formal Quotation]
+Supplier: Pinnacle Pack Solutions
+Item: 3-ply corrugated box (10x8x4 in)
+Rate: ₹15 per piece + GST (18%)
+Extras: One-colour logo printing included
+Delivery: 7 days
+Quote valid for: 3 days
+Payment terms: 30-day credit for registered businesses
+
+[Open thread]
+Buyer asked yesterday: "Can you deliver in 5 days?"
+Status: No answer yet.

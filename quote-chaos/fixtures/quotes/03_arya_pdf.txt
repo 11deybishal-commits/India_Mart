@@ -1,0 +1,11 @@
+[SYNTHETIC TEST DATA - PDF Quotation]
+Supplier: Arya Corrugators
+Item: 3-ply Corrugated Box (10x8x4 inches)
+
+| Component | Terms |
+|---|---|
+| Rate | ₹42 per kg |
+| Box Weight | About 0.32 kg |
+| GST | 18% extra |
+| Delivery | Free delivery within city limits |
+| Payment | 50% advance, balance on delivery |

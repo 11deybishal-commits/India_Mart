@@ -1,0 +1,4 @@
+[SYNTHETIC TEST DATA - Conflicting Prices]
+Supplier: Metro Boxes
+Message 1 (Monday): 3-ply box 10x8x4 rate ₹13/pc + 18% GST.
+Message 2 (Tuesday): Revised rate ₹14.50/pc + 18% GST, delivery 4 days.

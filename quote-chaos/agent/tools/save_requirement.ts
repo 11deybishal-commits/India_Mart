@@ -1,0 +1,81 @@
+import { defineTool } from "eve/tools";
+import { z } from "zod";
+import { caseState } from "../lib/case_state";
+import { now } from "../lib/clock";
+import { DimensionsSchema, type Requirement } from "../lib/schemas";
+
+export default defineTool({
+  description:
+    "Save or update the buyer's purchase requirement (item, spec, quantity, destination, needed-by date). Set openNewCase=true when the buyer introduces a second distinct buying need.",
+  inputSchema: z.object({
+    item: z.string().min(1),
+    quantity: z.number().int().positive(),
+    ply: z.number().int().positive().optional(),
+    dims: DimensionsSchema.optional(),
+    material: z.string().optional(),
+    mustHave: z.array(z.string()).optional(),
+    destination: z.string().min(1),
+    deadline: z.string().optional().describe("ISO date YYYY-MM-DD for latest acceptable arrival"),
+    needTaxInvoice: z.boolean().optional(),
+    maxBudget: z.number().positive().optional(),
+    openNewCase: z.boolean().optional().default(false),
+  }),
+  async execute(input) {
+    const state = caseState.get();
+    const ts = now().toISOString();
+
+    const req: Requirement = {
+      item: input.item,
+      quantity: input.quantity,
+      spec: {
+        ...(input.ply !== undefined ? { ply: input.ply } : {}),
+        ...(input.dims !== undefined ? { dims: input.dims } : {}),
+        ...(input.material !== undefined ? { material: input.material } : {}),
+        ...(input.mustHave !== undefined ? { mustHave: input.mustHave } : {}),
+      },
+      destination: input.destination,
+      ...(input.deadline !== undefined ? { deadline: input.deadline } : {}),
+      ...(input.needTaxInvoice !== undefined ? { needTaxInvoice: input.needTaxInvoice } : {}),
+      ...(input.maxBudget !== undefined ? { maxBudget: input.maxBudget } : {}),
+    };
+
+    const existingId = !input.openNewCase ? state.activeCaseId : null;
+    const caseId =
+      existingId && state.cases[existingId]
+        ? existingId
+        : `case_${Object.keys(state.cases).length + 1}`;
+
+    req.caseId = caseId;
+
+    caseState.update((prev) => {
+      const existing = prev.cases[caseId];
+      return {
+        ...prev,
+        activeCaseId: caseId,
+        cases: {
+          ...prev.cases,
+          [caseId]: {
+            caseId,
+            requirement: req,
+            quotes: existing?.quotes ?? {},
+            supersededQuotes: existing?.supersededQuotes ?? [],
+            drafts: existing?.drafts ?? {},
+            createdAt: existing?.createdAt ?? ts,
+            updatedAt: ts,
+          },
+        },
+      };
+    });
+
+    const missing: string[] = [];
+    if (!req.deadline) missing.push("needed-by date (latest acceptable arrival)");
+    if (!req.spec.ply) missing.push("ply / thickness");
+
+    return {
+      caseId,
+      requirement: req,
+      missing,
+      totalCasesInSession: Object.keys(caseState.get().cases).length,
+    };
+  },
+});

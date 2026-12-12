@@ -1,0 +1,14 @@
+[SYNTHETIC TEST DATA - Email]
+From: Nilgiri Boxes <sales@nilgiriboxes.example>
+Subject: Re: Quotation for 500 3-ply corrugated boxes (10x8x4 in)
+
+Dear Meena ji,
+
+Thank you for your enquiry for 500 pcs of 3-ply corrugated gift-pack boxes (10 x 8 x 4 inches). We are pleased to share our best quotation for your Diwali requirement.
+
+Our rate is ₹13.50 per piece, including GST, with dispatch in 3 days from order confirmation.
+
+Warm regards,
+Nilgiri Boxes
+
+P.S. Freight extra at actuals, approx ₹900 to your location.
