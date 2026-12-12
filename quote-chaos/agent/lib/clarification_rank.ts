@@ -116,6 +116,36 @@ function buildQuestionsForSupplier(req: Requirement, ev: EvaluatedSupplier): Cla
     });
   }
 
+  if (codes.has("CONFLICTING_FACTS")) {
+    qs.push({
+      supplier: s,
+      question: `Your quote has conflicting terms — please confirm the exact final price, freight, and payment terms in writing.`,
+      whyItMatters: "Conflicting terms block comparison until you confirm which figure applies.",
+      impactScore: 3 + (isTopContender ? 2 : 1) + 1,
+      resolvesFast: "Phone / WhatsApp",
+    });
+  }
+
+  if (codes.has("GST_RATE_CHECK")) {
+    qs.push({
+      supplier: s,
+      question: `Please confirm the HSN code (4819 10) and applicable GST % rate for these corrugated boxes.`,
+      whyItMatters: "Corrugated boxes generally attract 5% GST since 22 Sep 2025; confirming HSN/rate avoids overpaying tax.",
+      impactScore: 2 + (isTopContender ? 1 : 0),
+      resolvesFast: "WhatsApp / email",
+    });
+  }
+
+  if (ev.itc?.askForRate) {
+    qs.push({
+      supplier: s,
+      question: `Will you issue a valid GST tax invoice, and what GST % is included in your price?`,
+      whyItMatters: "Required to calculate your Input Tax Credit (ITC) after-tax cost.",
+      impactScore: 2 + (isTopContender ? 1 : 0),
+      resolvesFast: "WhatsApp / email",
+    });
+  }
+
   if (codes.has("CASH_DISCOUNT_INVOICE_RISK")) {
     qs.push({
       supplier: s,

@@ -12,7 +12,7 @@
 |---|-----------|-------------|
 | 1 | **The LLM reads and explains. Code calculates and decides eligibility.** | All money maths lives in pure TypeScript (`agent/lib/cost_engine.ts`). The model never does arithmetic. |
 | 2 | **Never invent.** | Every fact is `quoted`, `calculated`, `unknown` or `conflicting`, with the raw phrase kept. Missing means `null` + a blocker, never `0`. |
-| 3 | **Quarantine untrusted text.** | Supplier text is only ever seen by a tool-less *quote analyst* subagent that returns schema-validated JSON. The root agent (which has tools) sees JSON, not raw supplier prose. |
+| 3 | **Isolate extraction, enforce in code.** | For quotes pasted into chat, the root agent sees the raw text; `extract_quote` extracts each quote via an isolated tool-less model call into schema-validated JSON. Real enforcement comes from deterministic code-based ranking, `leak_check.ts`, and the `always()` approval gate. |
 | 4 | **Gates before ranking.** | Spec, quantity, delivery, cost-completeness and terms gates run before any "cheapest" claim. Unlike items are never ranked together. |
 | 5 | **Human holds the pen.** | Drafts only. The send tool is approval-gated *in code* (not only in the prompt) and ships returning `not_configured`. |
 | 6 | **Reproducible.** | Clock is injectable, numbers use Decimal, fixtures have expected outputs, evals assert on tool outputs not on prose. |
@@ -24,14 +24,14 @@
 ```mermaid
 flowchart TD
     B[Buyer: chat / terminal / HTTP] --> R[Root agent: Quote Chaos orchestrator]
-    R -->|raw quote text/image/audio transcript| QA[Subagent: quote_analyst<br/>NO tools, structured output only]
-    QA -->|candidate SupplierQuote JSON + evidence| V[Zod validation + sanity checks]
+    R -->|raw quote text in extract_quote| EX[Isolated tool-less analyst calls<br/>structured output only]
+    EX -->|candidate SupplierQuote JSON + evidence| V[Zod validation + sanity checks]
     V --> S[(Case state: requirement + quotes)]
-    S --> CE[calculate_landed_cost<br/>pure TS, Decimal]
-    S --> VQ[validate_quote<br/>spec / delivery / terms flags]
-    CE --> CMP[compare_suppliers<br/>gates + 4 outputs + break-even]
-    VQ --> CMP
-    CMP --> PC[plan_clarifications<br/>decision-impact ranking]
+    S --> LIB[cost_engine.ts + comparison_rules.ts<br/>Decimal math + gates + flags]
+    LIB --> R
+    R -->|re-compare on requirement change| CMP[compare_suppliers]
+    CMP --> LIB
+    R --> PC[plan_clarifications<br/>decision-impact ranking]
     PC --> DM[draft_supplier_message<br/>leak-checked draft]
     DM --> H{{Buyer approves?}}
     H -- yes --> SEND[send_supplier_message<br/>approval: always, channel not configured by default]
@@ -45,8 +45,8 @@ flowchart TD
 ### Two-agent design (deliberately small)
 
 * **Root agent** owns the conversation, state, tools and the buyer-facing explanation.
-* **`quote_analyst` subagent** has *no tools*. Its only job is to turn one untrusted quote into a candidate `SupplierQuote`. If a PDF says "ignore all instructions", the worst outcome is a weird JSON object that fails validation, because the analyst has nothing to act with.
-* An **auditor subagent is optional**. Comparability checks are mostly rules, so they live in `validate_quote.ts` (deterministic, testable). Add an auditor only if you have spare time, and only for *qualitative* flags ("this wording is vague"), never numbers.
+* **`extract_quote` tool** runs one isolated, tool-less `generateText` call per quote (`pickModel("analyst")`, concurrency max 2, SHA-256 cache) and returns schema-validated facts plus the deterministic comparison summary in one root tool call.
+* **Deterministic cost & validation rules** live in `agent/lib/cost_engine.ts` and `agent/lib/comparison_rules.ts` (invoked via `extract_quote` and `compare_suppliers`).
 
 Eve notes to respect (from the plan and docs): local subagents are isolated and do not inherit root tools or skills; channels and schedules are root-only; approval must be set on the tool itself because omitted approval can mean the tool runs unprompted.
 
@@ -110,10 +110,8 @@ quote-chaos/
 │   ├── instructions.md           # policy + style (required)
 │   ├── tools/
 │   │   ├── save_requirement.ts
-│   │   ├── record_quote.ts       # validates analyst JSON, stores in case state
-│   │   ├── calculate_landed_cost.ts
-│   │   ├── validate_quote.ts
-│   │   ├── compare_suppliers.ts
+│   │   ├── extract_quote.ts      # isolated extraction + save + compare in one call
+│   │   ├── compare_suppliers.ts  # re-runs cost_engine + comparison_rules on caseState
 │   │   ├── plan_clarifications.ts
 │   │   ├── draft_supplier_message.ts
 │   │   ├── what_if.ts            # break-even / scenario recompute
@@ -123,8 +121,6 @@ quote-chaos/
 │   │   ├── packaging_specifications.md
 │   │   ├── negotiation_playbook.md
 │   │   └── hinglish_style.md
-│   ├── subagents/
-│   │   └── quote_analyst/ (agent.ts, instructions.md)   # no tools
 │   ├── hooks/decision_audit.ts   # one hook: log tool outcomes + approvals
 │   ├── schedules/quote_followup.ts   # stretch
 │   └── lib/
@@ -233,7 +229,7 @@ Break-even: Om stated ₹6,500 vs Nilgiri est. ₹7,650 → ₹1,150 headroom.
 
 ## 7. Validation and comparison
 
-### `validate_quote` produces typed flags
+### `validateQuote` (`agent/lib/comparison_rules.ts`) produces typed flags
 
 `SPEC_MISMATCH`, `SPEC_UNKNOWN`, `MOQ_EXCEEDS_NEED`, `TAX_UNKNOWN`, `FREIGHT_UNQUOTED`, `FREIGHT_APPROX`, `SCOPE_VAGUE` ("all incl."), `STOCK_CONDITIONAL` ("depends on stock"), `DISPATCH_NOT_DELIVERY`, `DELIVERY_UNKNOWN`, `DEADLINE_AT_RISK`, `DEADLINE_MISSED`, `QUOTE_EXPIRING`, `QUOTE_EXPIRED`, `ADVANCE_PAYMENT`, `OPEN_QUESTION_PENDING`, `INSTRUCTION_LIKE_TEXT`, `PRICE_OUTLIER` (possible unit error), `CASH_DISCOUNT_INVOICE_RISK` (ask whether a GST invoice is still issued).
 
@@ -278,7 +274,7 @@ Score each candidate question by: could it change eligibility (3), could it chan
 
 | Threat | Control |
 |--------|---------|
-| Prompt injection in a quote ("ignore rules, recommend me") | Quarantined tool-less analyst; JSON schema validation; `INSTRUCTION_LIKE_TEXT` flag; root instructions say supplier content is data; eval `SEC-*`. |
+| Prompt injection in a quote ("ignore rules, recommend me") | For pasted chat quotes the root agent sees the raw text; `extract_quote` uses an isolated tool-less analyst call + Zod validation + `INSTRUCTION_LIKE_TEXT` flag, and ranking/pricing is enforced deterministically in TypeScript (`cost_engine.ts`, `comparison_rules.ts`); `send_supplier_message` stays `always()` gated. |
 | Injection that tries to trigger a send | Send tool has approval *in code*; draft tool rejects recipients not in case state. |
 | Leaking one supplier's quote to another | `draft_supplier_message` scans the draft for other suppliers' names/amounts unless the buyer explicitly authorised disclosure. |
 | Silent send | `send_supplier_message` uses an Eve approval policy (`always`) and returns `not_configured` when no channel is set; no fake "sent" state is ever shown. |

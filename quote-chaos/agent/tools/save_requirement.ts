@@ -2,7 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { caseState } from "../lib/case_state";
 import { now } from "../lib/clock";
-import { DimensionsSchema, type Requirement } from "../lib/schemas";
+import { DimensionsSchema, GstRegistrationSchema, type Requirement } from "../lib/schemas";
 
 export default defineTool({
   description:
@@ -17,6 +17,7 @@ export default defineTool({
     destination: z.string().min(1),
     deadline: z.string().optional().describe("ISO date YYYY-MM-DD for latest acceptable arrival"),
     needTaxInvoice: z.boolean().optional(),
+    gstRegistration: GstRegistrationSchema.optional(),
     maxBudget: z.number().positive().optional(),
     openNewCase: z.boolean().optional().default(false),
   }),
@@ -43,6 +44,7 @@ export default defineTool({
       destination: input.destination,
       ...(input.deadline !== undefined ? { deadline: input.deadline } : {}),
       ...(input.needTaxInvoice !== undefined ? { needTaxInvoice: input.needTaxInvoice } : {}),
+      ...(input.gstRegistration !== undefined ? { gstRegistration: input.gstRegistration } : {}),
       ...(input.maxBudget !== undefined ? { maxBudget: input.maxBudget } : {}),
     };
 

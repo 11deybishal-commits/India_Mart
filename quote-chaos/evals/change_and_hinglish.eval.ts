@@ -17,7 +17,7 @@ export default defineEval({
       "2026-11-03 tak chahiye. Kaveri Packwell ka quote hai: 3 ply 10x8x4 ₹14/pc + GST 18%, delivery 4-5 din, MOQ 1000 pcs."
     );
     t2.succeeded();
-    t2.calledTool("compare_suppliers");
+    t2.calledTool("extract_quote");
 
     const t3 = await s.send("Agar mujhe 1000 boxes chahiye toh kya hoga?");
     t3.succeeded();

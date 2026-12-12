@@ -12,12 +12,11 @@
 
 ## What the Agent Does
 
-1. **Requirement Intake (`save_requirement`)**: Captures item, spec (ply, dimensions), quantity, destination, and needed-by date; supports opening a second buying need in the same session without losing the first.
-2. **Quarantined Extraction (`extract_quote` + `subagents/quote_analyst`)**: Extracts commercial facts into a strict Zod schema with `quoted` / `calculated` / `unknown` / `conflicting` status and raw evidence excerpts. Treats all supplier text as untrusted data and flags prompt-injection attempts.
-3. **Deterministic Landed-Cost Engine (`calculate_landed_cost`)**: Uses `Decimal.js` for all INR maths — per-piece, per-kg, lump-sum, GST included vs extra, MOQ surplus cash outlay (`₹33.04/required box` vs `₹16.52/purchased box`), and approximate vs confirmed totals.
-4. **Validation & Hard Gates (`validate_quote`, `compare_suppliers`)**: Checks spec match (never mixes 5-ply with 3-ply), MOQ surplus, delivery vs dispatch-only wording, quote validity, and vague scope (`"all incl."`, `"depends on stock"`). Outputs four separate views (lowest stated, lowest comparable landed, lowest-risk eligible, conditional options) plus break-even what-if headroom.
-5. **Decision-Impact Clarification & Negotiation (`plan_clarifications`, `what_if`, `draft_supplier_message`)**: Ranks the top 3 decision-changing questions, recomputes scenarios (e.g. 500 → 1,000 boxes, cash discount caveat), and drafts leak-checked Hinglish/English messages (`DRAFT. Not sent.`).
-6. **Human-in-the-Loop Gate (`send_supplier_message`)**: Configured with `approval: always()` in code and `QC_SEND_ENABLED=false` by default so nothing is ever sent silently.
+1. **Requirement Intake (`save_requirement`)**: Captures item, spec (ply, dimensions), quantity, destination, needed-by date, and optional `gstRegistration` (`regular` | `composition` | `unregistered` | `unknown`); supports opening a second buying need in the same session without losing the first.
+2. **Isolated Extraction + Reply Patching (`extract_quote`)**: Extracts commercial facts via a tool-less structured-output call per quote (with max concurrency 2, versioned SHA-256 `(version + mode + channel + rawText)` caching, and `withRateLimitBackoff`), saves them to `caseState`, and immediately runs deterministic comparison in one root tool call. Also supports `mode: "reply"` to patch an existing supplier quote (marking contradictions as `conflicting` unless `buyerConfirmedRevision=true`, keeping previous versions in `supersededQuotes`, and preserving quote validity). Treats supplier text as untrusted data and flags prompt-injection attempts.
+3. **Deterministic Landed-Cost Engine, ITC & Hard Gates (`agent/lib/cost_engine.ts`, `agent/lib/comparison_rules.ts`, `compare_suppliers`)**: Uses `Decimal.js` for all INR maths — per-piece, per-kg, lump-sum, GST included vs extra, MOQ surplus cash outlay (`₹33.04/required box` vs `₹16.52/purchased box`), approximate vs confirmed totals, `effectiveCostAfterItc` (second ranking for regular GST buyers, never claiming ITC on separately quoted freight), and `cashOutlayToday`. Checks spec match (never mixes 5-ply with 3-ply), MOQ surplus, delivery vs dispatch-only wording (in `Asia/Kolkata` calendar days with `minDays`/`days` window bounds), `GST_RATE_CHECK` (flags corrugated box rates != 5% with a labelled 5% scenario), quote validity, and vague scope. (`compare_suppliers` re-runs comparison when requirements change without new quotes.)
+4. **Decision-Impact Clarification & What-If / Split Orders (`plan_clarifications`, `what_if`, `draft_supplier_message`)**: Ranks the top 3 decision-changing questions, recomputes scenarios (quantity/deadline changes, cash discount caveat, or 2-supplier split orders without pro-rating lump sums), and drafts leak-checked Hinglish/English messages (`DRAFT. Not sent.`).
+5. **Human-in-the-Loop Gate (`send_supplier_message`)**: Configured with `approval: always()` in code and `QC_SEND_ENABLED=false` by default so nothing is ever sent silently.
 
 ---
 
@@ -28,7 +27,6 @@
 | **Instructions** | `agent/instructions.md` | Enforces evidence discipline, no-guessing rules, Hinglish/English matching, and Decision Card output. |
 | **Typed Tools** | `agent/tools/*.ts` | Keeps all arithmetic, gating, clarification ranking, and leak checking deterministic in TypeScript. |
 | **Skills** | `agent/skills/*.md` | On-demand playbooks (`procurement_decisions`, `packaging_specifications`, `negotiation_playbook`, `hinglish_style`) loaded only when relevant. |
-| **Subagent** | `agent/subagents/quote_analyst/` | Tool-less (`defaultTools: false`, `tool: false`) isolated analyst for untrusted supplier prose. |
 | **Session State** | `agent/lib/case_state.ts` (`defineState`) | Persists multi-case requirements, quotes, superseded quote history, drafts, and audit entries per session. |
 | **Human-in-the-Loop** | `agent/tools/send_supplier_message.ts` | Runtime `always()` approval gate on outgoing supplier communication. |
 | **Hook** | `agent/hooks/decision_audit.ts` | Records `call.settled` and `interaction.settled` audit events without logging secrets. |
@@ -41,18 +39,25 @@
 ```mermaid
 flowchart TD
     B[Buyer: terminal / HTTP chat] --> R[Root Agent: Quote Chaos Orchestrator]
-    R -->|untrusted quote text| QA[Quarantined Extraction: extract_quote / quote_analyst]
-    QA -->|Zod validated SupplierQuote + flags| S[(Session State: caseState)]
-    S --> CE[calculate_landed_cost - Decimal.js]
-    S --> VQ[validate_quote - Spec/Tax/Freight/Delivery Gates]
-    CE --> CMP[compare_suppliers - 4 Views + Break-even]
-    VQ --> CMP
-    CMP --> PC[plan_clarifications - Top 3 Questions]
+    R -->|extract_quote: one tool call| EX[Isolated Analyst Calls + Zod/Sanity]
+    EX -->|save to caseState| S[(Session State: caseState)]
+    S --> LIB[cost_engine.ts + comparison_rules.ts]
+    LIB -->|Decision Card + flags| R
+    R -->|on requirement change| CMP[compare_suppliers]
+    CMP --> LIB
+    R --> PC[plan_clarifications - Top 3 Questions]
     PC --> DM[draft_supplier_message - Leak-checked Draft]
     DM --> H{{Human Approval Gate}}
     H -->|Approve| SEND[send_supplier_message - approval: always, disabled by default]
     HOOK[hooks/decision_audit.ts] -. observes .-> R
 ```
+
+---
+
+## Security Model (Honest Scope)
+
+- **Pasted Quotes in Chat**: When quotes are pasted into chat, the root agent sees that raw text in the conversation context (`extract_quote` parses each quote using a separate tool-less model call and flags instruction-like text with `INSTRUCTION_LIKE_TEXT`).
+- **Where Enforcement Lives**: Protection against prompt injection, arithmetic drift, cross-supplier leaks, and unintended sends comes from deterministic TypeScript ranking/math (`agent/lib/cost_engine.ts`, `agent/lib/comparison_rules.ts`, `agent/lib/sanity.ts`), regex/token leak checking (`agent/lib/leak_check.ts`), and the code-enforced `approval: always()` gate on `send_supplier_message` (`QC_SEND_ENABLED=false` by default).
 
 ---
 
@@ -88,12 +93,12 @@ See `.env.example` (names only — never commit real keys):
 - `GROQ_API_KEY` — Groq API key (when using `groq` provider)
 - `HF_TOKEN` — Hugging Face router token (when using `hf` provider)
 - `QC_MAIN_PROVIDER` — `groq` or `hf` (defaults to `groq`)
-- `QC_MAIN_MODEL` — Model ID for the root orchestrator (e.g. `llama-3.3-70b-versatile`)
+- `QC_MAIN_MODEL` — Model ID for the root orchestrator (e.g. `openai/gpt-oss-120b`)
 - `QC_ANALYST_PROVIDER` — `groq` or `hf`
-- `QC_ANALYST_MODEL` — Model ID for `extract_quote` / `quote_analyst`
+- `QC_ANALYST_MODEL` — Model ID for `extract_quote` (e.g. `openai/gpt-oss-20b`)
 - `QC_VISION_MODEL` — Optional vision model ID for handwritten/image quotes
 - `QC_STT_MODEL` — Optional speech-to-text model ID for voice notes
-- `QC_NOW` — Optional ISO-8601 timestamp to freeze the clock for deterministic deadline/validity checks
+- `QC_NOW` — Optional ISO-8601 timestamp to freeze the clock for deterministic deadline/validity checks (evals pin `QC_NOW=2026-10-13` for the `2026-11-03` deadline)
 - `QC_SEND_ENABLED` — `false` by default; keeps external sending disabled
 
 *(If `QC_MAIN_MODEL` is unset, `pickModel` falls back to Eve's default AI Gateway model string.)*
@@ -124,10 +129,14 @@ See `.env.example` (names only — never commit real keys):
 
 ## Evaluation & Test Results
 
-- **Deterministic Unit Tests (`npm test`)**: 4 test files (`cost_engine.test.ts`, `deadline.test.ts`, `comparison_rules.test.ts`, `sanity_and_leak.test.ts`), **22/22 tests passing** covering all 6 synthetic baseline calculations, MOQ 500 vs 1,000, GST 5%/12%/18%, paise half-up rounding, dispatch vs arrival, quote expiry, prompt-injection detection, non-INR detection, and cross-supplier leak blocking.
+- **Deterministic Unit Tests (`npm test`)**: 7 test files (`cost_engine.test.ts`, `deadline.test.ts`, `comparison_rules.test.ts`, `sanity_and_leak.test.ts`, `extract_and_retry.test.ts`, `itc_reply_split.test.ts`, `eight_scenarios.test.ts`), **57/57 tests passing** covering all 6 synthetic baseline calculations, MOQ 500 vs 1,000, GST 5%/12%/18%, paise half-up rounding, `Asia/Kolkata` calendar-day & `minDays`/`days` range deadline checks, quote expiry, prompt-injection detection, non-INR detection, cross-supplier leak blocking, SHA-256 extraction caching, concurrency cap (2), `1s/2s/4s` rate-limit backoff, ITC after-tax ranking, `GST_RATE_CHECK`, `cashOutlayToday`, supplier reply patching, split-order what-if scenarios, and the 8-case acceptance suite.
 - **Typecheck (`npm run typecheck`)**: Passes with 0 errors.
-- **Production Build (`npx eve build`)**: Succeeds and bundles `.output`.
-- **Live LLM Evals (`evals/*.eval.ts`)**: Defined for `seed_comparison`, `security_and_hitl`, and `change_and_hinglish` (requires live `GROQ_API_KEY` or `HF_TOKEN` to execute model turns).
+- **Production Build (`npx eve build`)**: Succeeds (9.95 MB output bundle built at `.output`).
+- **Live LLM Evals (`npm exec -- eve eval`)**: **3/3 evals passed, 27/27 gates passed** in `77.1s` on `gemini-2.5-flash` (`QC_NOW=2026-10-13`):
+  - `change_and_hinglish`: **passed** (7/7 gates, `13.5s`)
+  - `security_and_hitl`: **passed** (8/8 gates, `50.9s`, parked on `send_supplier_message` approval gate; transient provider error retried automatically)
+  - `seed_comparison`: **passed** (12/12 gates, `12.7s`)
+  - Token counts and before-vs-after model comparison: **not measured** (not included in `.eve/evals/.../summary.json`).
 
 ---
 

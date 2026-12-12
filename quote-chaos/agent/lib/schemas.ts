@@ -49,6 +49,12 @@ export const DimensionsSchema = z.object({
 });
 export type Dimensions = z.infer<typeof DimensionsSchema>;
 
+export const GstRegistrationSchema = z.enum(["regular", "composition", "unregistered", "unknown"]);
+export type GstRegistration = z.infer<typeof GstRegistrationSchema>;
+
+export const InvoiceTypeSchema = z.enum(["tax_invoice", "bill_of_supply", "no_bill", "unknown"]);
+export type InvoiceType = z.infer<typeof InvoiceTypeSchema>;
+
 export const RequirementSchema = z.object({
   caseId: z.string().optional(),
   item: z.string().min(1),
@@ -64,6 +70,7 @@ export const RequirementSchema = z.object({
   destination: z.string().min(1),
   deadline: z.string().optional(),
   needTaxInvoice: z.boolean().optional(),
+  gstRegistration: GstRegistrationSchema.optional(),
   maxBudget: z.number().positive().optional(),
 });
 export type Requirement = z.infer<typeof RequirementSchema>;
@@ -134,6 +141,7 @@ export const SupplierQuoteSchema = z.object({
   delivery: z.object({
     kind: DeliveryKindSchema.default("unknown"),
     dispatchDays: FieldSchema(z.number()),
+    minDays: FieldSchema(z.number()).optional(),
     transitDays: FieldSchema(z.number()),
     arrivalDate: FieldSchema(z.string()),
     wording: FieldSchema(z.string()),
@@ -146,6 +154,8 @@ export const SupplierQuoteSchema = z.object({
     paymentMode: FieldSchema(z.string()),
     taxInvoiceStated: z.boolean().nullable().optional(),
   }),
+  invoiceType: InvoiceTypeSchema.optional(),
+  stockConfirmedQty: FieldSchema(z.number()).optional(),
   extras: FieldSchema(z.array(z.string())),
   openThreads: z.array(OpenThreadSchema).default([]),
   flags: z.array(z.string()).default([]),
@@ -186,6 +196,7 @@ export const ExtractedQuoteCandidateSchema = z.object({
   freightCondition: z.string().nullable(),
   freightTaxTreatment: z.enum(["included", "extra", "unknown"]),
   deliveryKind: DeliveryKindSchema,
+  deliveryDaysLower: z.number().nullable(),
   deliveryDaysUpper: z.number().nullable(),
   arrivalDateIso: z.string().nullable(),
   deliveryWording: z.string().nullable(),
@@ -195,12 +206,51 @@ export const ExtractedQuoteCandidateSchema = z.object({
   validDays: z.number().nullable(),
   paymentMode: z.string().nullable(),
   taxInvoiceStated: z.boolean().nullable(),
+  invoiceType: InvoiceTypeSchema.optional(),
+  stockConfirmedQty: z.number().nullable().optional(),
   extras: z.array(z.string()),
   openThreads: z.array(CandidateOpenThreadSchema),
   instructionLikeTextDetected: z.boolean(),
   conflictingFacts: z.array(z.string()),
 });
 export type ExtractedQuoteCandidate = z.infer<typeof ExtractedQuoteCandidateSchema>;
+
+export const ExtractedReplyPatchSchema = z.object({
+  supplierName: z.string().nullable(),
+  ply: z.number().nullable(),
+  dims: z.string().nullable(),
+  pricingBasis: PricingBasisSchema.nullable(),
+  rate: z.number().nullable(),
+  rateRaw: z.string().nullable(),
+  lumpSumQty: z.number().nullable(),
+  weightPerBoxKg: z.number().nullable(),
+  weightApproximate: z.boolean().nullable(),
+  gstRate: z.number().nullable(),
+  gstRaw: z.string().nullable(),
+  taxIncluded: z.boolean().nullable(),
+  moq: z.number().nullable(),
+  freightAmount: z.number().nullable(),
+  freightRaw: z.string().nullable(),
+  freightCertainty: FreightCertaintySchema.nullable(),
+  freightTaxTreatment: z.enum(["included", "extra", "unknown"]).nullable(),
+  deliveryKind: DeliveryKindSchema.nullable(),
+  deliveryDaysLower: z.number().nullable(),
+  deliveryDaysUpper: z.number().nullable(),
+  arrivalDateIso: z.string().nullable(),
+  deliveryWording: z.string().nullable(),
+  deliveryTentative: z.boolean(),
+  stockConfirmedQty: z.number().nullable(),
+  stockRaw: z.string().nullable(),
+  advancePct: z.number().nullable(),
+  creditDays: z.number().nullable(),
+  paymentMode: z.string().nullable(),
+  invoiceType: InvoiceTypeSchema.nullable(),
+  taxInvoiceStated: z.boolean().nullable(),
+  answeredQuestion: z.string().nullable(),
+  instructionLikeTextDetected: z.boolean(),
+  conflictingFacts: z.array(z.string()),
+});
+export type ExtractedReplyPatch = z.infer<typeof ExtractedReplyPatchSchema>;
 
 export function candidateToSupplierQuote(
   c: ExtractedQuoteCandidate,
@@ -275,9 +325,14 @@ export function candidateToSupplierQuote(
     delivery: {
       kind: c.deliveryKind,
       dispatchDays:
-        c.deliveryKind === "dispatch" || c.deliveryKind === "unclear"
+        c.deliveryKind === "dispatch" ||
+        c.deliveryKind === "unclear" ||
+        (c.deliveryKind === "arrival" && c.deliveryDaysUpper !== null && !c.arrivalDateIso)
           ? f(c.deliveryDaysUpper, c.deliveryWording)
           : unknownField<number>(),
+      ...(c.deliveryDaysLower !== null && c.deliveryKind !== "unknown"
+        ? { minDays: f(c.deliveryDaysLower, c.deliveryWording) }
+        : {}),
       transitDays: unknownField<number>(),
       arrivalDate: f(c.arrivalDateIso, c.deliveryWording),
       wording: f(c.deliveryWording, c.deliveryWording),
@@ -290,6 +345,10 @@ export function candidateToSupplierQuote(
       paymentMode: f(c.paymentMode, c.paymentMode),
       taxInvoiceStated: c.taxInvoiceStated,
     },
+    invoiceType: c.invoiceType ?? "unknown",
+    ...(c.stockConfirmedQty !== null && c.stockConfirmedQty !== undefined
+      ? { stockConfirmedQty: f(c.stockConfirmedQty, `${c.stockConfirmedQty}`) }
+      : {}),
     extras:
       c.extras.length > 0
         ? { value: c.extras, status: "quoted" }

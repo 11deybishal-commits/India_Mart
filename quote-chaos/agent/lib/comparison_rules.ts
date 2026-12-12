@@ -1,5 +1,14 @@
+import Decimal from "decimal.js";
 import { now } from "./clock";
-import { calculateLandedCost, formatInr, quoteToCostInput, type CostResult } from "./cost_engine";
+import {
+  calculateEffectiveCostAfterItc,
+  calculateGstRateScenario,
+  calculateLandedCost,
+  formatInr,
+  quoteToCostInput,
+  type CostResult,
+  type ItcResult,
+} from "./cost_engine";
 import { deliveryState, parseDateOrNull, validityState, type DeliveryState, type ValidityState } from "./deadline";
 import type { Requirement, SupplierQuote } from "./schemas";
 
@@ -8,6 +17,7 @@ export type FlagCode =
   | "SPEC_UNKNOWN"
   | "MOQ_EXCEEDS_NEED"
   | "TAX_UNKNOWN"
+  | "GST_RATE_CHECK"
   | "FREIGHT_UNQUOTED"
   | "FREIGHT_APPROX"
   | "FREIGHT_TAX_UNKNOWN"
@@ -45,11 +55,20 @@ export interface SupplierGates {
   trust: "unverified" | "documented";
 }
 
+export interface CashOutlayToday {
+  amount: number | null;
+  note: string | null;
+  conflict: boolean;
+}
+
 export interface EvaluatedSupplier {
   quoteId: string;
   supplier: string;
   quote: SupplierQuote;
   cost: CostResult;
+  itc: ItcResult;
+  gst5PctScenarioTotal: number | null;
+  cashOutlayToday: CashOutlayToday;
   flags: ValidationFlag[];
   gates: SupplierGates;
   eligibleForRanking: boolean;
@@ -71,6 +90,12 @@ export interface BreakEvenNote {
   explanation: string;
 }
 
+export interface ItcRankingSummary {
+  note: string;
+  ranked: { supplier: string; effectiveCostAfterItc: number; label: string | null }[];
+  unavailable: { supplier: string; reason: string }[];
+}
+
 export interface ComparisonResult {
   requiredQty: number;
   decision: DecisionOutcome;
@@ -83,6 +108,7 @@ export interface ComparisonResult {
   lowestRiskEligible: { supplier: string; amount: number | null; delivery: DeliveryState } | null;
   conditionalOptions: { supplier: string; blockers: string[] }[];
   breakEven: BreakEvenNote | null;
+  itcRanking: ItcRankingSummary | null;
   suppliers: EvaluatedSupplier[];
   display: string;
 }
@@ -117,10 +143,15 @@ export function validateQuote(
   }
 
   // 3. Conflicting facts
-  if (
+  const hasFieldConflict =
     q.pricing.rate.status === "conflicting" ||
-    q.flags.some((f) => f.startsWith("conflicting:"))
-  ) {
+    q.pricing.taxIncluded.status === "conflicting" ||
+    q.freight.amount.status === "conflicting" ||
+    q.moq.status === "conflicting" ||
+    q.spec.ply.status === "conflicting" ||
+    q.delivery.arrivalDate.status === "conflicting" ||
+    ((q.terms.advancePct.value ?? 0) > 0 && (q.terms.creditDays.value ?? 0) > 0);
+  if (hasFieldConflict || q.flags.some((f) => f.startsWith("conflicting:"))) {
     flags.push({
       code: "CONFLICTING_FACTS",
       severity: "blocker",
@@ -195,6 +226,26 @@ export function validateQuote(
     });
   }
 
+  const rawGst = q.pricing.gstRate.value;
+  const normGst = rawGst !== null && rawGst > 1 ? rawGst / 100 : rawGst;
+  const isBoxQuote =
+    /box|carton|corrugat|ply/i.test(req.item) ||
+    req.spec.ply != null ||
+    q.spec.ply.value != null;
+  if (isBoxQuote && normGst !== null && Math.abs(normGst - 0.05) > 1e-6) {
+    const scenario5 = calculateGstRateScenario(cost, {
+      taxIncluded: q.pricing.taxIncluded.value,
+      gstRate: normGst,
+      targetRate: 0.05,
+    });
+    flags.push({
+      code: "GST_RATE_CHECK",
+      severity: "warning",
+      reason: `Quoted ${(normGst * 100).toFixed(0)}% GST; corrugated boxes (HSN 4819 10) generally attract 5% since 22 Sep 2025 — ask for HSN code and rate.${scenario5 !== null ? ` At 5% scenario: ${formatInr(scenario5)} (quoted total unchanged).` : ""}`,
+      evidenceRef: q.pricing.gstRate.raw,
+    });
+  }
+
   // 8. Freight & weight
   if (q.freight.certainty === "unknown") {
     flags.push({
@@ -233,7 +284,18 @@ export function validateQuote(
   }
 
   // 9. Stock & delivery
-  if (/stock|subject to availability/i.test(wording) || /stock/i.test(notes)) {
+  const stockConfirmed = q.stockConfirmedQty?.value ?? null;
+  if (stockConfirmed !== null && stockConfirmed < req.quantity) {
+    flags.push({
+      code: "STOCK_CONDITIONAL",
+      severity: "blocker",
+      reason: `Confirmed stock is only ${stockConfirmed} pcs, below required ${req.quantity}.`,
+      evidenceRef: q.stockConfirmedQty?.raw,
+    });
+  } else if (
+    (/stock|subject to availability/i.test(wording) || /stock/i.test(notes)) &&
+    (stockConfirmed === null || stockConfirmed < req.quantity)
+  ) {
     flags.push({
       code: "STOCK_CONDITIONAL",
       severity: "blocker",
@@ -248,6 +310,7 @@ export function validateQuote(
     now: currentNow,
     deadline: deadlineDate,
     kind: q.delivery.kind,
+    minDays: q.delivery.minDays?.value,
     days: q.delivery.dispatchDays.value,
     arrivalDate,
   });
@@ -268,7 +331,7 @@ export function validateQuote(
       reason: `Delivery misses the needed-by date (${req.deadline}).`,
       evidenceRef: q.delivery.wording.raw ?? undefined,
     });
-  } else if (dState === "unknown" && !flags.some((f) => f.code === "STOCK_CONDITIONAL")) {
+  } else if (dState === "unknown") {
     flags.push({
       code: "DELIVERY_UNKNOWN",
       severity: "blocker",
@@ -368,6 +431,7 @@ export function evaluateGates(
     now: currentNow,
     deadline: parseDateOrNull(req.deadline),
     kind: q.delivery.kind,
+    minDays: q.delivery.minDays?.value,
     days: q.delivery.dispatchDays.value,
     arrivalDate: parseDateOrNull(q.delivery.arrivalDate.value),
   });
@@ -433,6 +497,62 @@ function formatSupplierLine(ev: EvaluatedSupplier): string {
   return `⚠ ${supplier.padEnd(10)} unknown total (missing price/basis)`;
 }
 
+export function calculateCashOutlayToday(
+  req: Requirement,
+  q: SupplierQuote,
+  cost: CostResult
+): CashOutlayToday {
+  const adv = q.terms.advancePct.value;
+  const credit = q.terms.creditDays.value;
+  const hasAdvance = adv !== null && adv > 0;
+  const hasCredit = credit !== null && credit > 0;
+
+  if (hasAdvance && hasCredit) {
+    return {
+      amount: null,
+      note: "Conflicting advance and credit terms — confirm which applies.",
+      conflict: true,
+    };
+  }
+
+  if (hasAdvance) {
+    const payable = cost.estimatedTotal ?? cost.payableBeforeUnquoted;
+    if (payable === null) {
+      return { amount: null, note: `${adv}% advance (total unknown)`, conflict: false };
+    }
+    const amount = new Decimal(payable)
+      .mul(adv)
+      .div(100)
+      .toDecimalPlaces(2, Decimal.ROUND_HALF_UP)
+      .toNumber();
+    const partial = cost.completeness === "partial" || cost.completeness === "unknown";
+    return {
+      amount,
+      note: partial ? `${adv}% advance on quoted parts only` : `${adv}% advance`,
+      conflict: false,
+    };
+  }
+
+  if (hasCredit) {
+    const conditionText = `${q.terms.paymentMode.value ?? ""} ${(q.extras.value ?? []).join(" ")}`;
+    const requiresRegistered = /registered\s*business|gst\s*registered|gstin/i.test(conditionText);
+    if (requiresRegistered && req.gstRegistration !== "regular" && req.gstRegistration !== "composition") {
+      return {
+        amount: null,
+        note: `${credit}-day credit requires GST-registered business`,
+        conflict: false,
+      };
+    }
+    return {
+      amount: 0,
+      note: `${credit}-day credit (₹0.00 on goods today)`,
+      conflict: false,
+    };
+  }
+
+  return { amount: null, note: null, conflict: false };
+}
+
 export function compareSuppliers(
   req: Requirement,
   quotes: SupplierQuote[],
@@ -441,6 +561,27 @@ export function compareSuppliers(
   const evaluated: EvaluatedSupplier[] = quotes.map((q) => {
     const supplier = q.supplier.value ?? q.id;
     const cost = calculateLandedCost(req.quantity, quoteToCostInput(q));
+    const rawGst = q.pricing.gstRate.value;
+    const normGst = rawGst !== null && rawGst > 1 ? rawGst / 100 : rawGst;
+    const itc = calculateEffectiveCostAfterItc(cost, {
+      gstRegistration: req.gstRegistration,
+      invoiceType: q.invoiceType,
+      taxIncluded: q.pricing.taxIncluded.value,
+      gstRate: normGst,
+    });
+    const isBoxQuote =
+      /box|carton|corrugat|ply/i.test(req.item) ||
+      req.spec.ply != null ||
+      q.spec.ply.value != null;
+    const gst5PctScenarioTotal =
+      isBoxQuote && normGst !== null && Math.abs(normGst - 0.05) > 1e-6
+        ? calculateGstRateScenario(cost, {
+            taxIncluded: q.pricing.taxIncluded.value,
+            gstRate: normGst,
+            targetRate: 0.05,
+          })
+        : null;
+    const cashOutlayToday = calculateCashOutlayToday(req, q, cost);
     const flags = validateQuote(req, q, cost, currentNow);
     const gates = evaluateGates(req, q, cost, flags, currentNow);
     const eligibleForRanking =
@@ -454,6 +595,9 @@ export function compareSuppliers(
       supplier,
       quote: q,
       cost,
+      itc,
+      gst5PctScenarioTotal,
+      cashOutlayToday,
       flags,
       gates,
       eligibleForRanking,
@@ -639,6 +783,35 @@ export function compareSuppliers(
     }
   }
 
+  let itcRanking: ItcRankingSummary | null = null;
+  if (req.gstRegistration === "regular") {
+    const ranked = evaluated
+      .filter((e) => e.eligibleForRanking && e.itc.effectiveCostAfterItc !== null)
+      .sort((a, b) => a.itc.effectiveCostAfterItc! - b.itc.effectiveCostAfterItc!)
+      .map((e) => ({
+        supplier: e.supplier,
+        effectiveCostAfterItc: e.itc.effectiveCostAfterItc!,
+        label: e.itc.label,
+      }));
+    const unavailable = evaluated
+      .filter((e) => !e.eligibleForRanking || e.itc.effectiveCostAfterItc === null)
+      .map((e) => ({
+        supplier: e.supplier,
+        reason: e.itc.askForRate
+          ? "GST % rate needed for ITC"
+          : e.cost.estimatedTotal === null
+            ? "total incomplete"
+            : !e.eligibleForRanking
+              ? "not comparable / spec or deadline gate"
+              : e.itc.note ?? "ITC unavailable",
+      }));
+    itcRanking = {
+      note: "Confirm ITC eligibility with your CA.",
+      ranked,
+      unavailable,
+    };
+  }
+
   const lines: string[] = [
     `VERDICT: ${verdict}`,
     "",
@@ -647,6 +820,31 @@ export function compareSuppliers(
     `WHAT EACH SUPPLIER COSTS FOR ${req.quantity} ${req.item.toUpperCase()}:`,
     ...evaluated.map((e) => e.displayLine),
   ];
+
+  const cashTodayParts = evaluated
+    .filter((e) => e.cashOutlayToday.amount !== null || e.cashOutlayToday.conflict)
+    .map((e) =>
+      e.cashOutlayToday.conflict
+        ? `${e.supplier}: unclear (advance vs credit conflict)`
+        : `${e.supplier}: ${formatInr(e.cashOutlayToday.amount)} (${e.cashOutlayToday.note})`
+    );
+  if (cashTodayParts.length > 0) {
+    lines.push("", `CASH TODAY: ${cashTodayParts.join(" · ")}`);
+  }
+
+  if (itcRanking) {
+    lines.push("", `AFTER-ITC RANKING (${itcRanking.note})`);
+    itcRanking.ranked.forEach((r, idx) => {
+      lines.push(
+        `${idx + 1}. ${r.supplier}  ${formatInr(r.effectiveCostAfterItc)}${r.label ? ` (${r.label})` : ""}`
+      );
+    });
+    if (itcRanking.unavailable.length > 0) {
+      lines.push(
+        `ITC NOT CALCULATED: ${itcRanking.unavailable.map((u) => `${u.supplier} (${u.reason})`).join(" · ")}`
+      );
+    }
+  }
 
   if (breakEven) {
     lines.push("", `WHAT-IF: ${breakEven.explanation}`);
@@ -664,7 +862,269 @@ export function compareSuppliers(
     lowestRiskEligible,
     conditionalOptions,
     breakEven,
+    itcRanking,
     suppliers: evaluated,
+    display: lines.join("\n"),
+  };
+}
+
+export interface SlimComparisonSummary {
+  caseId: string;
+  requiredQty: number;
+  decision: DecisionOutcome;
+  firstCall: string | null;
+  backup: string | null;
+  suppliers: {
+    quoteId: string;
+    supplier: string;
+    eligible: boolean;
+    total: number | null;
+    completeness: CostResult["completeness"];
+    delivery: DeliveryState;
+    flags: { code: FlagCode; severity: ValidationFlag["severity"]; reason: string }[];
+  }[];
+  display: string;
+}
+
+export function toSlimComparisonSummary(
+  caseId: string,
+  result: ComparisonResult
+): SlimComparisonSummary {
+  return {
+    caseId,
+    requiredQty: result.requiredQty,
+    decision: result.decision,
+    firstCall: result.firstCall,
+    backup: result.backup,
+    suppliers: result.suppliers.map((s) => ({
+      quoteId: s.quoteId,
+      supplier: s.supplier,
+      eligible: s.eligibleForRanking,
+      total: s.cost.estimatedTotal ?? s.cost.payableBeforeUnquoted ?? s.cost.preTaxSubtotal,
+      completeness: s.cost.completeness,
+      delivery: s.gates.delivery,
+      flags: s.flags.map((f) => ({
+        code: f.code,
+        severity: f.severity,
+        reason: f.reason,
+      })),
+    })),
+    display: result.display,
+  };
+}
+
+export function formatComparisonForModel(summary: SlimComparisonSummary): string {
+  const flagLines = summary.suppliers
+    .filter((s) => s.flags.length > 0)
+    .map((s) => `- ${s.supplier}: ${s.flags.map((f) => `${f.code} (${f.reason})`).join("; ")}`)
+    .join("\n");
+  return `DECISION: ${summary.decision} | FirstCall: ${summary.firstCall ?? "none"} | Backup: ${summary.backup ?? "none"}\n\n${summary.display}${flagLines ? `\n\nFLAGS:\n${flagLines}` : ""}`;
+}
+
+export interface SplitOrderInput {
+  supplier: string;
+  quantity: number;
+}
+
+export interface SplitOrderPartResult {
+  supplier: string;
+  quantity: number;
+  total: number | null;
+  completeness: CostResult["completeness"];
+  freightCounted: number | null;
+  freightNote: string;
+  delivery: DeliveryState;
+  blockers: string[];
+  questionToAsk: string | null;
+}
+
+export type SplitOrderResult =
+  | { status: "error"; message: string }
+  | {
+      status: "ok";
+      requiredQty: number;
+      combinedTotal: number | null;
+      completeness: "estimated" | "partial";
+      knownPartTotal: number | null;
+      delivery: DeliveryState;
+      bestSingleSupplier: { supplier: string; total: number } | null;
+      deltaVsBestSingle: number | null;
+      parts: [SplitOrderPartResult, SplitOrderPartResult];
+      warnings: string[];
+      questionsToAsk: string[];
+      display: string;
+    };
+
+function resolveSplitQuote(quotes: SupplierQuote[], query: string): SupplierQuote | null {
+  const qLower = query.trim().toLowerCase();
+  if (!qLower) return null;
+  const exact = quotes.filter((q) => (q.supplier.value ?? q.id).toLowerCase() === qLower);
+  if (exact.length === 1) return exact[0];
+  const partial = quotes.filter((q) => {
+    const name = (q.supplier.value ?? q.id).toLowerCase();
+    return name.includes(qLower) || qLower.includes(name);
+  });
+  return partial.length === 1 ? partial[0] : null;
+}
+
+export function evaluateSplitOrder(
+  req: Requirement,
+  quotes: SupplierQuote[],
+  split: SplitOrderInput[],
+  currentNow: Date = now()
+): SplitOrderResult {
+  if (split.length !== 2) {
+    return { status: "error", message: "Split order requires exactly 2 suppliers." };
+  }
+
+  const [s0, s1] = split;
+  if (!Number.isInteger(s0.quantity) || s0.quantity <= 0 || !Number.isInteger(s1.quantity) || s1.quantity <= 0) {
+    return { status: "error", message: "Each split quantity must be a positive integer." };
+  }
+  if (s0.quantity + s1.quantity !== req.quantity) {
+    return {
+      status: "error",
+      message: `Split quantities (${s0.quantity} + ${s1.quantity} = ${s0.quantity + s1.quantity}) must sum to required quantity (${req.quantity}).`,
+    };
+  }
+
+  const q0 = resolveSplitQuote(quotes, s0.supplier);
+  if (!q0) {
+    return { status: "error", message: `Supplier "${s0.supplier}" not uniquely matched in active quotes.` };
+  }
+  const q1 = resolveSplitQuote(quotes, s1.supplier);
+  if (!q1) {
+    return { status: "error", message: `Supplier "${s1.supplier}" not uniquely matched in active quotes.` };
+  }
+  if (q0.id === q1.id) {
+    return {
+      status: "error",
+      message: `Split order requires 2 different suppliers (both matched "${q0.supplier.value ?? q0.id}").`,
+    };
+  }
+
+  const warnings: string[] = [];
+  const questionsToAsk: string[] = [];
+
+  function runPart(q: SupplierQuote, qty: number): SplitOrderPartResult {
+    const supplier = q.supplier.value ?? q.id;
+    const cost = calculateLandedCost(qty, quoteToCostInput(q));
+    const partReq: Requirement = { ...req, quantity: qty };
+    const flags = validateQuote(partReq, q, cost, currentNow);
+    const gates = evaluateGates(partReq, q, cost, flags, currentNow);
+
+    const freightCounted = cost.knownFreight ?? cost.approximateFreight ?? null;
+    const freightNote =
+      q.freight.certainty === "free" || q.freight.certainty === "included"
+        ? `${q.freight.certainty} (₹0)`
+        : freightCounted !== null
+          ? `${formatInr(freightCounted)} (${q.freight.certainty})`
+          : "unquoted";
+
+    if (
+      q.freight.certainty === "fixed" ||
+      q.freight.certainty === "approximate" ||
+      q.freight.certainty === "free" ||
+      q.freight.certainty === "included"
+    ) {
+      warnings.push(
+        `${supplier}'s freight/free-delivery (${freightNote}) was quoted for ${req.quantity} boxes and may change for ${qty} boxes.`
+      );
+    }
+
+    let questionToAsk: string | null = null;
+    if (cost.estimatedTotal === null) {
+      if (q.pricing.basis === "lump_sum" && q.pricing.lumpSumQty?.value !== qty) {
+        questionToAsk = `Ask ${supplier} for a per-piece or revised quote for ${qty} boxes (lump sum covers ${q.pricing.lumpSumQty?.value ?? "?"}).`;
+      } else {
+        questionToAsk = `Ask ${supplier} to confirm missing charges (${cost.blockers.join("; ") || "pricing/freight"}) for ${qty} boxes.`;
+      }
+      questionsToAsk.push(questionToAsk);
+    }
+
+    return {
+      supplier,
+      quantity: qty,
+      total: cost.estimatedTotal,
+      completeness: cost.completeness,
+      freightCounted,
+      freightNote,
+      delivery: gates.delivery,
+      blockers: cost.blockers,
+      questionToAsk,
+    };
+  }
+
+  const p0 = runPart(q0, s0.quantity);
+  const p1 = runPart(q1, s1.quantity);
+  warnings.unshift("Each supplier's freight is counted separately in a split order.");
+
+  const deliveryRank: Record<DeliveryState, number> = {
+    confirmed_in_time: 0,
+    possible: 1,
+    unknown: 2,
+    late: 3,
+  };
+  const delivery: DeliveryState =
+    deliveryRank[p0.delivery] >= deliveryRank[p1.delivery] ? p0.delivery : p1.delivery;
+
+  const bothHaveTotals = p0.total !== null && p1.total !== null;
+  const combinedTotal = bothHaveTotals
+    ? new Decimal(p0.total!).plus(p1.total!).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber()
+    : null;
+  const completeness: "estimated" | "partial" = bothHaveTotals ? "estimated" : "partial";
+  const knownPartTotal =
+    !bothHaveTotals
+      ? (p0.total ?? p1.total ?? null)
+      : null;
+
+  const singleCmp = compareSuppliers(req, quotes, currentNow);
+  const bestSingleSupplier =
+    singleCmp.lowestRiskEligible?.amount != null
+      ? { supplier: singleCmp.lowestRiskEligible.supplier, total: singleCmp.lowestRiskEligible.amount }
+      : singleCmp.lowestComparableLanded
+        ? { supplier: singleCmp.lowestComparableLanded.supplier, total: singleCmp.lowestComparableLanded.amount }
+        : null;
+
+  const deltaVsBestSingle =
+    combinedTotal !== null && bestSingleSupplier !== null
+      ? new Decimal(combinedTotal).minus(bestSingleSupplier.total).toDecimalPlaces(2, Decimal.ROUND_HALF_UP).toNumber()
+      : null;
+
+  const lines: string[] = [
+    `SPLIT ORDER (${p0.quantity} ${p0.supplier} + ${p1.quantity} ${p1.supplier} = ${req.quantity}):`,
+    `- ${p0.supplier} (${p0.quantity} pcs): ${p0.total !== null ? `${formatInr(p0.total)} (freight: ${p0.freightNote})` : `unknown total — ${p0.blockers.join("; ")}`}`,
+    `- ${p1.supplier} (${p1.quantity} pcs): ${p1.total !== null ? `${formatInr(p1.total)} (freight: ${p1.freightNote})` : `unknown total — ${p1.blockers.join("; ")}`}`,
+    combinedTotal !== null
+      ? `COMBINED TOTAL: ${formatInr(combinedTotal)} (estimated; delivery: ${delivery})`
+      : `COMBINED TOTAL: unknown (known part: ${knownPartTotal !== null ? formatInr(knownPartTotal) : "none"}; delivery: ${delivery})`,
+  ];
+
+  if (bestSingleSupplier && deltaVsBestSingle !== null) {
+    const dir = deltaVsBestSingle >= 0 ? "above" : "below";
+    lines.push(
+      `VS BEST SINGLE SUPPLIER: ${formatInr(Math.abs(deltaVsBestSingle))} ${dir} ${bestSingleSupplier.supplier} alone (${formatInr(bestSingleSupplier.total)}).`
+    );
+  }
+  if (questionsToAsk.length > 0) {
+    lines.push(`ASK FIRST: ${questionsToAsk.join(" ")}`);
+  }
+  if (warnings.length > 0) {
+    lines.push(`WARNINGS: ${warnings.join(" ")}`);
+  }
+
+  return {
+    status: "ok",
+    requiredQty: req.quantity,
+    combinedTotal,
+    completeness,
+    knownPartTotal,
+    delivery,
+    bestSingleSupplier,
+    deltaVsBestSingle,
+    parts: [p0, p1],
+    warnings,
+    questionsToAsk,
     display: lines.join("\n"),
   };
 }

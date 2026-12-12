@@ -4,23 +4,35 @@ import type { DeliveryKind } from "./schemas";
 export type DeliveryState = "confirmed_in_time" | "possible" | "late" | "unknown";
 export type ValidityState = "valid" | "expiring" | "expired" | "unknown";
 
+export function toIstDateString(d: Date): string {
+  return d.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
+}
+
 /**
- * days = the supplier's stated number (use the UPPER bound of ranges like "4-5 days")
+ * minDays / days = lower / upper bounds of stated delivery window (e.g. "4-5 days").
  */
 export function deliveryState(opts: {
   now: Date;
   deadline: Date | null;
   kind: DeliveryKind;
+  minDays?: number | null;
   days?: number | null;
   arrivalDate?: Date | null;
 }): DeliveryState {
-  const { now, deadline, kind, days, arrivalDate } = opts;
+  const { now, deadline, kind, minDays, days, arrivalDate } = opts;
   if (!deadline) return "unknown";
-  if (arrivalDate) return arrivalDate <= deadline ? "confirmed_in_time" : "late";
+  const deadlineDay = toIstDateString(deadline);
+  if (arrivalDate) {
+    return toIstDateString(arrivalDate) <= deadlineDay ? "confirmed_in_time" : "late";
+  }
   if (days == null || kind === "unknown") return "unknown";
-  const earliest = addDays(now, days);
-  if (earliest > deadline) return "late"; // even the stated best case misses it
-  return kind === "arrival" ? "confirmed_in_time" : "possible"; // dispatch/unclear != delivery
+  const earliestDay = toIstDateString(addDays(now, minDays ?? days));
+  if (earliestDay > deadlineDay) return "late";
+  const latestDay = toIstDateString(addDays(now, days));
+  if (kind === "arrival" && latestDay <= deadlineDay) {
+    return "confirmed_in_time";
+  }
+  return "possible";
 }
 
 export function validityState(

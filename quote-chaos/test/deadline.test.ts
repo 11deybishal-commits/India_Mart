@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { deliveryState, validityState } from "../agent/lib/deadline";
+import { deliveryState, toIstDateString, validityState } from "../agent/lib/deadline";
 
 describe("deadline and validity checks", () => {
   const now = new Date("2026-10-13T10:00:00Z");
@@ -41,5 +41,72 @@ describe("deadline and validity checks", () => {
     expect(validityState(received, 3, new Date("2026-10-12T10:00:00Z"))).toBe("valid");
     expect(validityState(received, 3, new Date("2026-10-13T18:00:00Z"))).toBe("expiring");
     expect(validityState(received, 3, new Date("2026-10-15T10:00:00Z"))).toBe("expired");
+  });
+
+  it("same-day arrival in Asia/Kolkata is confirmed_in_time", () => {
+    const deadline = new Date("2026-10-18");
+    expect(toIstDateString(deadline)).toBe("2026-10-18");
+
+    expect(
+      deliveryState({
+        now,
+        deadline,
+        kind: "arrival",
+        days: 5,
+      })
+    ).toBe("confirmed_in_time");
+
+    expect(
+      deliveryState({
+        now,
+        deadline,
+        kind: "arrival",
+        arrivalDate: new Date("2026-10-18T12:00:00Z"),
+      })
+    ).toBe("confirmed_in_time");
+  });
+
+  it("range fully in time is confirmed_in_time for arrival", () => {
+    const state = deliveryState({
+      now,
+      deadline: new Date("2026-10-20"),
+      kind: "arrival",
+      minDays: 4,
+      days: 5,
+    });
+    expect(state).toBe("confirmed_in_time");
+  });
+
+  it("range straddling the deadline is possible", () => {
+    const state = deliveryState({
+      now,
+      deadline: new Date("2026-10-17"),
+      kind: "arrival",
+      minDays: 4,
+      days: 5,
+    });
+    expect(state).toBe("possible");
+  });
+
+  it("range fully late is late", () => {
+    const state = deliveryState({
+      now,
+      deadline: new Date("2026-10-16"),
+      kind: "arrival",
+      minDays: 4,
+      days: 5,
+    });
+    expect(state).toBe("late");
+  });
+
+  it("dispatch range is never confirmed_in_time", () => {
+    const state = deliveryState({
+      now,
+      deadline: twentyDaysOut,
+      kind: "dispatch",
+      minDays: 3,
+      days: 5,
+    });
+    expect(state).toBe("possible");
   });
 });

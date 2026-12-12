@@ -24,7 +24,7 @@ export default defineEval({
       ].join("\n")
     );
     quotesTurn.succeeded();
-    quotesTurn.calledTool("compare_suppliers");
+    quotesTurn.calledTool("extract_quote");
     t.check(quotesTurn.reply, includes(/Om/i));
     t.check(quotesTurn.reply, includes(/Nilgiri/i));
     t.check(quotesTurn.reply, includes(/7[, \u00a0\u202f]?650/));

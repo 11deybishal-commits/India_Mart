@@ -2,17 +2,26 @@ import { defineTool, toolOutput } from "eve/tools";
 import { z } from "zod";
 import { caseState, getActiveCase } from "../lib/case_state";
 import { now } from "../lib/clock";
-import { compareSuppliers } from "../lib/comparison_rules";
+import { compareSuppliers, evaluateSplitOrder } from "../lib/comparison_rules";
 import { formatInr } from "../lib/cost_engine";
 import type { SupplierQuote } from "../lib/schemas";
 
 export default defineTool({
-  description: "Recompute comparison for a scenario (new quantity, deadline, or cash_discount) without saving.",
+  description:
+    "Recompute comparison for a scenario (new quantity, deadline, cash_discount, or split order across 2 suppliers) without saving.",
   inputSchema: z.object({
     quantity: z.number().int().positive().optional(),
     deadline: z.string().optional(),
     apply: z.enum(["cash_discount"]).optional(),
     supplier: z.string().optional(),
+    split: z
+      .array(
+        z.object({
+          supplier: z.string().min(1),
+          quantity: z.number().int().positive(),
+        })
+      )
+      .optional(),
     caseId: z.string().optional(),
   }),
   toModelOutput(output) {
@@ -22,10 +31,23 @@ export default defineTool({
     }
     return toolOutput.text(`${o.display ?? ""}${o.notes?.length ? `\n\nNOTES:\n- ${o.notes.join("\n- ")}` : ""}`);
   },
-  async execute({ quantity, deadline, apply, supplier, caseId }) {
+  async execute({ quantity, deadline, apply, supplier, split, caseId }) {
     const active = getActiveCase(caseState.get(), caseId);
     if (!active) {
       return { status: "error" as const, message: "No active buying case." };
+    }
+
+    if (split !== undefined) {
+      return evaluateSplitOrder(
+        {
+          ...active.requirement,
+          ...(quantity !== undefined ? { quantity } : {}),
+          ...(deadline !== undefined ? { deadline } : {}),
+        },
+        Object.values(active.quotes),
+        split,
+        now()
+      );
     }
 
     const scenarioReq = {

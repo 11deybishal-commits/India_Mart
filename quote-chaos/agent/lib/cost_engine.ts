@@ -1,5 +1,11 @@
 import Decimal from "decimal.js";
-import type { FreightCertainty, PricingBasis, SupplierQuote } from "./schemas";
+import type {
+  FreightCertainty,
+  GstRegistration,
+  InvoiceType,
+  PricingBasis,
+  SupplierQuote,
+} from "./schemas";
 
 export type Basis = PricingBasis;
 export type Completeness = "complete" | "estimated" | "partial" | "unknown";
@@ -204,4 +210,110 @@ export function formatInr(amount: number | null): string {
       maximumFractionDigits: 2,
     })
   );
+}
+
+export interface ItcInput {
+  gstRegistration?: GstRegistration;
+  invoiceType?: InvoiceType;
+  taxIncluded: boolean | null;
+  gstRate: number | null;
+}
+
+export interface ItcResult {
+  effectiveCostAfterItc: number | null;
+  itcAmount: number | null;
+  label: string | null;
+  askForRate: boolean;
+  note: string | null;
+}
+
+export function calculateEffectiveCostAfterItc(
+  cost: CostResult,
+  input: ItcInput
+): ItcResult {
+  if (input.gstRegistration !== "regular" || cost.estimatedTotal === null) {
+    return {
+      effectiveCostAfterItc: null,
+      itcAmount: null,
+      label: null,
+      askForRate: false,
+      note: null,
+    };
+  }
+
+  const invoiceType = input.invoiceType ?? "unknown";
+  if (invoiceType === "bill_of_supply" || invoiceType === "no_bill") {
+    return {
+      effectiveCostAfterItc: cost.estimatedTotal,
+      itcAmount: 0,
+      label: null,
+      askForRate: false,
+      note: `No ITC on ${invoiceType.replace(/_/g, " ")}.`,
+    };
+  }
+
+  let gstRate = input.gstRate;
+  if (gstRate !== null && gstRate > 1) {
+    gstRate = gstRate / 100;
+  }
+
+  let itc: Decimal;
+  if (input.taxIncluded === false) {
+    itc = D(cost.taxAmount ?? 0);
+  } else if (input.taxIncluded === true) {
+    if (gstRate === null) {
+      return {
+        effectiveCostAfterItc: null,
+        itcAmount: null,
+        label: null,
+        askForRate: true,
+        note: "Ask supplier for GST % rate on the tax invoice to calculate ITC.",
+      };
+    }
+    if (cost.preTaxSubtotal === null) {
+      return {
+        effectiveCostAfterItc: null,
+        itcAmount: null,
+        label: null,
+        askForRate: false,
+        note: null,
+      };
+    }
+    const gross = D(cost.preTaxSubtotal);
+    itc = gross.minus(gross.div(D(1).plus(D(gstRate))));
+  } else {
+    return {
+      effectiveCostAfterItc: null,
+      itcAmount: null,
+      label: null,
+      askForRate: false,
+      note: null,
+    };
+  }
+
+  const effective = D(cost.estimatedTotal).minus(itc);
+  const label = invoiceType === "unknown" ? "only with a valid tax invoice" : null;
+  return {
+    effectiveCostAfterItc: r2(effective),
+    itcAmount: r2(itc),
+    label,
+    askForRate: false,
+    note: label,
+  };
+}
+
+export function calculateGstRateScenario(
+  cost: CostResult,
+  input: { taxIncluded: boolean | null; gstRate: number | null; targetRate?: number }
+): number | null {
+  const targetRate = input.targetRate ?? 0.05;
+  if (cost.preTaxSubtotal === null || input.gstRate === null) return null;
+  let gstRate = input.gstRate;
+  if (gstRate > 1) gstRate = gstRate / 100;
+  const freight = D(cost.knownFreight ?? cost.approximateFreight ?? 0);
+  const base =
+    input.taxIncluded === true
+      ? D(cost.preTaxSubtotal).div(D(1).plus(D(gstRate)))
+      : D(cost.preTaxSubtotal);
+  return r2(base.mul(D(1).plus(D(targetRate))).plus(freight));
 }
