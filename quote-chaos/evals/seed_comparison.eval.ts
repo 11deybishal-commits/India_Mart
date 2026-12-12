@@ -27,8 +27,8 @@ export default defineEval({
     quotesTurn.calledTool("compare_suppliers");
     t.check(quotesTurn.reply, includes(/Om/i));
     t.check(quotesTurn.reply, includes(/Nilgiri/i));
-    t.check(quotesTurn.reply, includes(/7,650|7650/));
-    t.check(quotesTurn.reply, includes(/7,929\.60|7929\.6/));
+    t.check(quotesTurn.reply, includes(/7[, \u00a0\u202f]?650/));
+    t.check(quotesTurn.reply, includes(/7[, \u00a0\u202f]?929\.6/));
 
     const nextTurn = await quotesTurn.session.send(
       "Who should I contact first and what are the top 3 questions? Also draft a polite Hinglish message to Om Cartons, do not send it."

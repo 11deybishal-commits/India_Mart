@@ -288,7 +288,7 @@ const seedQuotes = [
       paymentMode: "30-day credit for registered businesses",
       taxInvoiceStated: null,
       extras: ["one-colour logo printing included", "30-day credit for registered businesses"],
-      openThreads: [{ question: "Can you deliver in 5 days?", answered: false }],
+      openThreads: [{ askedAt: null, question: "Can you deliver in 5 days?", answered: false }],
       instructionLikeTextDetected: false,
       conflictingFacts: [],
     },

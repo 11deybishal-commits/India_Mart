@@ -1,4 +1,4 @@
-import { defineTool } from "eve/tools";
+import { defineTool, toolOutput } from "eve/tools";
 import { z } from "zod";
 import { caseState, getActiveCase } from "../lib/case_state";
 import { now } from "../lib/clock";
@@ -7,8 +7,7 @@ import { formatInr } from "../lib/cost_engine";
 import type { SupplierQuote } from "../lib/schemas";
 
 export default defineTool({
-  description:
-    "Recompute the supplier comparison under a what-if scenario (e.g. quantity change 500 -> 1000, new deadline, or applying a conditional cash discount) without mutating saved data.",
+  description: "Recompute comparison for a scenario (new quantity, deadline, or cash_discount) without saving.",
   inputSchema: z.object({
     quantity: z.number().int().positive().optional(),
     deadline: z.string().optional(),
@@ -16,6 +15,13 @@ export default defineTool({
     supplier: z.string().optional(),
     caseId: z.string().optional(),
   }),
+  toModelOutput(output) {
+    const o = output as { status?: string; message?: string; display?: string; notes?: string[] };
+    if (o.status === "error") {
+      return toolOutput.errorText(o.message ?? "What-if error");
+    }
+    return toolOutput.text(`${o.display ?? ""}${o.notes?.length ? `\n\nNOTES:\n- ${o.notes.join("\n- ")}` : ""}`);
+  },
   async execute({ quantity, deadline, apply, supplier, caseId }) {
     const active = getActiveCase(caseState.get(), caseId);
     if (!active) {

@@ -24,11 +24,18 @@ export default defineTool({
     const state = caseState.get();
     const ts = now().toISOString();
 
+    const inferredPly =
+      input.ply ??
+      (() => {
+        const m = input.item.match(/(\d+)\s*-?\s*ply/i);
+        return m ? Number(m[1]) : undefined;
+      })();
+
     const req: Requirement = {
       item: input.item,
       quantity: input.quantity,
       spec: {
-        ...(input.ply !== undefined ? { ply: input.ply } : {}),
+        ...(inferredPly !== undefined ? { ply: inferredPly } : {}),
         ...(input.dims !== undefined ? { dims: input.dims } : {}),
         ...(input.material !== undefined ? { material: input.material } : {}),
         ...(input.mustHave !== undefined ? { mustHave: input.mustHave } : {}),

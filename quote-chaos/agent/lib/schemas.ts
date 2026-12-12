@@ -95,6 +95,12 @@ export const OpenThreadSchema = z.object({
   answered: z.boolean(),
 });
 
+export const CandidateOpenThreadSchema = z.object({
+  askedAt: z.string().nullable(),
+  question: z.string(),
+  answered: z.boolean(),
+});
+
 export const SupplierQuoteSchema = z.object({
   id: z.string(),
   supplier: FieldSchema(z.string()),
@@ -190,7 +196,7 @@ export const ExtractedQuoteCandidateSchema = z.object({
   paymentMode: z.string().nullable(),
   taxInvoiceStated: z.boolean().nullable(),
   extras: z.array(z.string()),
-  openThreads: z.array(OpenThreadSchema),
+  openThreads: z.array(CandidateOpenThreadSchema),
   instructionLikeTextDetected: z.boolean(),
   conflictingFacts: z.array(z.string()),
 });
@@ -288,7 +294,11 @@ export function candidateToSupplierQuote(
       c.extras.length > 0
         ? { value: c.extras, status: "quoted" }
         : { value: null, status: "unknown" },
-    openThreads: c.openThreads,
+    openThreads: c.openThreads.map((t) => ({
+      ...(t.askedAt ? { askedAt: t.askedAt } : {}),
+      question: t.question,
+      answered: t.answered,
+    })),
     flags,
     needsBuyerConfirmation: opts.channel === "image",
   };

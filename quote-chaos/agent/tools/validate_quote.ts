@@ -6,8 +6,7 @@ import { validateQuote } from "../lib/comparison_rules";
 import { calculateLandedCost, quoteToCostInput } from "../lib/cost_engine";
 
 export default defineTool({
-  description:
-    "Run deterministic validation flags (spec mismatch, MOQ, tax/freight unknown, stock conditional, dispatch vs delivery, validity, injection) on one recorded quote.",
+  description: "Run validation flags on a single recorded quote.",
   inputSchema: z.object({
     quoteId: z.string(),
     caseId: z.string().optional(),

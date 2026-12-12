@@ -1,15 +1,35 @@
-import { defineTool } from "eve/tools";
+import { defineTool, toolOutput } from "eve/tools";
 import { z } from "zod";
 import { caseState, getActiveCase } from "../lib/case_state";
 import { now } from "../lib/clock";
 import { compareSuppliers } from "../lib/comparison_rules";
 
 export default defineTool({
-  description:
-    "Run deterministic cost calculations, validation gates, 4-output ranking, break-even analysis, and decision outcome across all quotes in the active case.",
+  description: "Calculate landed costs, gates, break-even, and decision across all recorded quotes.",
   inputSchema: z.object({
     caseId: z.string().optional(),
   }),
+  toModelOutput(output) {
+    const o = output as {
+      status?: string;
+      message?: string;
+      decision: string;
+      firstCall: string | null;
+      backup: string | null;
+      display: string;
+      suppliers: { supplier: string; flags: { code: string; reason: string }[] }[];
+    };
+    if (o.status === "error") {
+      return toolOutput.errorText(o.message ?? "Comparison error");
+    }
+    const flagLines = o.suppliers
+      .filter((s) => s.flags.length > 0)
+      .map((s) => `- ${s.supplier}: ${s.flags.map((f) => `${f.code} (${f.reason})`).join("; ")}`)
+      .join("\n");
+    return toolOutput.text(
+      `DECISION: ${o.decision} | FirstCall: ${o.firstCall ?? "none"} | Backup: ${o.backup ?? "none"}\n\n${o.display}${flagLines ? `\n\nFLAGS:\n${flagLines}` : ""}`
+    );
+  },
   async execute({ caseId }) {
     const active = getActiveCase(caseState.get(), caseId);
     if (!active) {

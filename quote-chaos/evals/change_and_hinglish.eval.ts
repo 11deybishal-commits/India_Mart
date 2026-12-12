@@ -22,6 +22,6 @@ export default defineEval({
     const t3 = await s.send("Agar mujhe 1000 boxes chahiye toh kya hoga?");
     t3.succeeded();
     t3.calledTool("what_if");
-    t.check(t3.reply, includes(/16,520|16520/));
+    t.check(t3.reply, includes(/16[, \u00a0\u202f]?520/));
   },
 });

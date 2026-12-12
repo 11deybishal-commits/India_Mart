@@ -4,8 +4,7 @@ import { caseState, getActiveCase } from "../lib/case_state";
 import { calculateLandedCost, formatInr, quoteToCostInput } from "../lib/cost_engine";
 
 export default defineTool({
-  description:
-    "Deterministically calculate landed cost, GST, freight, and MOQ surplus for a recorded quote using Decimal arithmetic.",
+  description: "Calculate landed cost for a single recorded quote.",
   inputSchema: z.object({
     quoteId: z.string(),
     caseId: z.string().optional(),
