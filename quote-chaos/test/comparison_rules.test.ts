@@ -323,4 +323,108 @@ describe("comparison rules and clarification ranking", () => {
     expect(plan.topQuestions.length).toBe(3);
     expect(plan.topQuestions[0].supplier).toBe("Om Cartons");
   });
+
+  it("STEP3: converts cm dims to inches, flags mismatched dims, and flags non-INR + FOB without converting", () => {
+    const baseCand = {
+      supplierName: "Metric Pack",
+      supplierRaw: "Metric Pack",
+      currency: "INR",
+      ply: 3,
+      plyRaw: "3-ply",
+      dims: "25.4 x 20.3 x 10.2 cm",
+      dimsRaw: "25.4 x 20.3 x 10.2 cm",
+      material: null,
+      specNotes: null,
+      pricingBasis: "per_piece" as const,
+      rate: 13.2,
+      rateRaw: "₹13.20/pc",
+      lumpSumQty: null,
+      weightPerBoxKg: null,
+      weightPerBoxRaw: null,
+      weightApproximate: null,
+      gstRate: null,
+      gstRaw: "incl GST",
+      taxIncluded: true,
+      variants: [],
+      conditionalDiscounts: [],
+      moq: null,
+      moqRaw: null,
+      freightAmount: 0,
+      freightRaw: "free",
+      freightCertainty: "free" as const,
+      freightCondition: null,
+      freightTaxTreatment: "included" as const,
+      deliveryKind: "arrival" as const,
+      deliveryDaysLower: null,
+      deliveryDaysUpper: 5,
+      arrivalDateIso: null,
+      deliveryWording: "arrival 5 days",
+      advancePct: null,
+      creditDays: null,
+      validityText: null,
+      validDays: null,
+      paymentMode: null,
+      taxInvoiceStated: null,
+      extras: [],
+      openThreads: [],
+      instructionLikeTextDetected: false,
+      conflictingFacts: [],
+    };
+    const cmMatchQuote = candidateToSupplierQuote(baseCand, { id: "q_metric", channel: "text", receivedAt: "2026-10-12T10:00:00Z" });
+    const wrongSizeQuote = candidateToSupplierQuote(
+      {
+        ...baseCand,
+        supplierName: "Small Box Co",
+        supplierRaw: "Small Box Co",
+        dims: "8x6x4 in",
+        dimsRaw: "8x6x4 in",
+        rate: 10.5,
+        rateRaw: "₹10.50/pc",
+        freightAmount: null,
+        freightRaw: null,
+        freightCertainty: "unknown",
+        freightTaxTreatment: "unknown",
+        deliveryKind: "unknown",
+        deliveryDaysUpper: null,
+        deliveryWording: null,
+      },
+      { id: "q_small", channel: "text" }
+    );
+    const eurFobQuote = candidateToSupplierQuote(
+      {
+        ...baseCand,
+        supplierName: "Euro Export",
+        supplierRaw: "Euro Export",
+        currency: "EUR",
+        dims: "10x8x4",
+        dimsRaw: "10x8x4",
+        specNotes: "FOB Mumbai",
+        rate: 0.22,
+        rateRaw: "EUR 0.22 per box, FOB Mumbai",
+        taxIncluded: null,
+        freightAmount: null,
+        freightRaw: null,
+        freightCertainty: "unknown",
+        freightTaxTreatment: "unknown",
+        deliveryKind: "unknown",
+        deliveryDaysUpper: null,
+        deliveryWording: null,
+        extras: ["FOB Mumbai"],
+      },
+      { id: "q_eur", channel: "text" }
+    );
+
+    const res = compareSuppliers(req, [cmMatchQuote, wrongSizeQuote, eurFobQuote], new Date("2026-10-13T10:00:00Z"));
+    const metric = res.suppliers.find((s) => s.supplier === "Metric Pack")!;
+    expect(metric.gates.spec).toBe("match");
+    expect(metric.flags.some((f) => f.code === "DIMS_CONVERTED")).toBe(true);
+
+    const small = res.suppliers.find((s) => s.supplier === "Small Box Co")!;
+    expect(small.gates.spec).toBe("mismatch");
+    expect(small.eligibleForRanking).toBe(false);
+
+    const eur = res.suppliers.find((s) => s.supplier === "Euro Export")!;
+    expect(eur.flags.some((f) => f.code === "NON_INR_CURRENCY" && /FOB/i.test(f.reason))).toBe(true);
+    expect(eur.eligibleForRanking).toBe(false);
+  });
 });

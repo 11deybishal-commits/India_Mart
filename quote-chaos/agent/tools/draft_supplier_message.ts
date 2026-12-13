@@ -16,11 +16,21 @@ export default defineTool({
       .optional()
       .default(false)
       .describe(
-        "Keep false by default. Set true ONLY if the buyer explicitly instructs sharing a competitor's name or exact ₹ price directly in the supplier message."
+        "Keep false by default. Set true ONLY if the buyer explicitly instructs sharing a competitor's exact ₹ price directly in the supplier message (amount only; still blocks competitor names unless buyerAuthorisedNameDisclosure=true)."
       ),
+    buyerAuthorisedAmountDisclosure: z.boolean().optional().default(false),
+    buyerAuthorisedNameDisclosure: z.boolean().optional().default(false),
     caseId: z.string().optional(),
   }),
-  async execute({ supplier, channel, draft, buyerAuthorisedDisclosure, caseId }) {
+  async execute({
+    supplier,
+    channel,
+    draft,
+    buyerAuthorisedDisclosure,
+    buyerAuthorisedAmountDisclosure,
+    buyerAuthorisedNameDisclosure,
+    caseId,
+  }) {
     const active = getActiveCase(caseState.get(), caseId);
     if (!active) {
       return { status: "error" as const, message: "No active buying case." };
@@ -39,7 +49,11 @@ export default defineTool({
     }
 
     const canonicalName = knownSupplier.supplier.value ?? supplier;
-    const leak = checkMessageLeak(draft, canonicalName, quotes, buyerAuthorisedDisclosure);
+    const leak = checkMessageLeak(draft, canonicalName, quotes, {
+      allowAmountDisclosure: buyerAuthorisedAmountDisclosure || buyerAuthorisedDisclosure,
+      allowNameDisclosure: buyerAuthorisedNameDisclosure,
+      requiredQty: active.requirement.quantity,
+    });
     if (leak.leakCheck === "fail") {
       return {
         status: "leak_blocked" as const,

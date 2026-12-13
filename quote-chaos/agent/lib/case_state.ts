@@ -16,6 +16,7 @@ export interface BuyingCase {
   quotes: Record<string, SupplierQuote>; // keyed by quoteId
   supersededQuotes: SupplierQuote[];
   drafts: Record<string, DraftRecord>;
+  buyerAssumptions?: Record<string, string[]>;
   createdAt: string;
   updatedAt: string;
 }

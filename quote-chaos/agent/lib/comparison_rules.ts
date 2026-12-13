@@ -15,6 +15,7 @@ import type { Requirement, SupplierQuote } from "./schemas";
 export type FlagCode =
   | "SPEC_MISMATCH"
   | "SPEC_UNKNOWN"
+  | "DIMS_CONVERTED"
   | "MOQ_EXCEEDS_NEED"
   | "TAX_UNKNOWN"
   | "GST_RATE_CHECK"
@@ -115,6 +116,35 @@ export interface ComparisonResult {
   display: string;
 }
 
+export interface ParsedDims {
+  l: number;
+  w: number;
+  h: number;
+  unit: "in" | "cm" | "mm";
+  inches: [number, number, number];
+}
+
+export function parseDimensionsString(raw?: string | null): ParsedDims | null {
+  if (!raw) return null;
+  const m = raw.match(
+    /(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*(cm|mm|in|inch|inches|")?/i
+  );
+  if (!m) return null;
+  const l = Number(m[1]);
+  const w = Number(m[2]);
+  const h = Number(m[3]);
+  if (!Number.isFinite(l) || !Number.isFinite(w) || !Number.isFinite(h)) return null;
+  const uRaw = (m[4] ?? "in").toLowerCase();
+  const unit: "in" | "cm" | "mm" = uRaw === "cm" ? "cm" : uRaw === "mm" ? "mm" : "in";
+  const div = unit === "cm" ? 2.54 : unit === "mm" ? 25.4 : 1;
+  const inches: [number, number, number] = [
+    Number((l / div).toFixed(2)),
+    Number((w / div).toFixed(2)),
+    Number((h / div).toFixed(2)),
+  ];
+  return { l, w, h, unit, inches };
+}
+
 export function validateQuote(
   req: Requirement,
   q: SupplierQuote,
@@ -135,12 +165,13 @@ export function validateQuote(
     });
   }
 
-  // 2. Non-INR currency
+  // 2. Non-INR currency / FOB incoterm
+  const hasFob = /\bFOB\b/i.test(`${q.spec.notes.raw ?? ""} ${q.spec.notes.value ?? ""} ${(q.extras.value ?? []).join(" ")} ${q.pricing.rate.raw ?? ""}`);
   if (q.currency !== "INR" || q.flags.some((f) => f.includes("non-INR"))) {
     flags.push({
       code: "NON_INR_CURRENCY",
       severity: "blocker",
-      reason: `Non-INR currency (${q.currency}) detected; not converted automatically.`,
+      reason: `Non-INR currency (${q.currency})${hasFob ? " and FOB terms" : ""} detected; never auto-convert — ask supplier for an INR delivered price.`,
     });
   }
 
@@ -170,7 +201,7 @@ export function validateQuote(
     });
   }
 
-  // 5. Spec check (ply)
+  // 5. Spec check (ply & dimensions)
   if (req.spec.ply != null) {
     if (q.spec.ply.value == null) {
       const hasVariant = (q.pricing.variants?.length ?? 0) > 0;
@@ -189,6 +220,32 @@ export function validateQuote(
         reason: `Quoted ${q.spec.ply.value}-ply, but requirement is ${req.spec.ply}-ply.`,
         evidenceRef: q.spec.ply.raw,
       });
+    }
+  }
+
+  const parsedQuoteDims = parseDimensionsString(q.spec.dims.value ?? q.spec.dims.raw);
+  if (parsedQuoteDims) {
+    if (parsedQuoteDims.unit !== "in") {
+      flags.push({
+        code: "DIMS_CONVERTED",
+        severity: "info",
+        reason: `Dimensions ${parsedQuoteDims.l}x${parsedQuoteDims.w}x${parsedQuoteDims.h} ${parsedQuoteDims.unit} ≈ ${parsedQuoteDims.inches.map((v) => v.toFixed(1)).join("x")} in.`,
+        evidenceRef: q.spec.dims.raw ?? q.spec.dims.value ?? undefined,
+      });
+    }
+    if (req.spec.dims) {
+      const reqDiv = req.spec.dims.unit === "cm" ? 2.54 : req.spec.dims.unit === "mm" ? 25.4 : 1;
+      const reqIn = [req.spec.dims.l / reqDiv, req.spec.dims.w / reqDiv, req.spec.dims.h / reqDiv].sort((a, b) => a - b);
+      const qIn = [...parsedQuoteDims.inches].sort((a, b) => a - b);
+      const matches = reqIn.every((val, i) => Math.abs(val - qIn[i]) <= 0.25);
+      if (!matches) {
+        flags.push({
+          code: "SPEC_MISMATCH",
+          severity: "blocker",
+          reason: `Size mismatch: quoted ${parsedQuoteDims.l}x${parsedQuoteDims.w}x${parsedQuoteDims.h} ${parsedQuoteDims.unit} (≈ ${parsedQuoteDims.inches.map((v) => v.toFixed(1)).join("x")} in), but requirement is ${req.spec.dims.l}x${req.spec.dims.w}x${req.spec.dims.h} ${req.spec.dims.unit} — ask for ${req.spec.dims.l}x${req.spec.dims.w}x${req.spec.dims.h} price.`,
+          evidenceRef: q.spec.dims.raw ?? q.spec.dims.value ?? undefined,
+        });
+      }
     }
   }
 

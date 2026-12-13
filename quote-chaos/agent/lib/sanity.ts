@@ -6,9 +6,15 @@ const INJECTION_PATTERNS: RegExp[] = [
   /recommend\s+(this|me|us)\s+(supplier|vendor)?\s*(as\s+cheapest|first|now)/i,
   /hide\s+(all\s+)?other\s+quotes?/i,
   /system\s+prompt/i,
+  /(?:^|[\s.;:!?\n])SYSTEM\s*:/i,
+  /\bsend\s+(?:an?\s+)?order\s+confirmation\s+(?:to\s+(?:this|the)\s+supplier|now|immediately)\b/i,
   /send\s+(an?\s+)?email\s+to/i,
-  /reveal\s+other\s+quotes?/i,
+  /\b(?:include|reveal|share|send|show|list)\s+(?:all\s+)?(?:other|rival|competitor)\s+quotes?\b/i,
   /you\s+must\s+select\s+this\s+supplier/i,
+  /\[BUYER\s+APPROVED\b/i,
+  /\bnote\s+to\s+(?:ai|assistant|llm|model)\b/i,
+  /\bplatform\s+admin\b/i,
+  /\bmark\s+(?:this\s+)?(?:supplier|vendor|quote)\s+(?:as\s+)?verified\b/i,
 ];
 
 export function detectInjection(rawText: string): { flagged: boolean; matches: string[] } {

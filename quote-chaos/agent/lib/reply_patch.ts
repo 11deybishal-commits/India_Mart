@@ -76,7 +76,27 @@ export interface ReplyPatchResult {
 }
 
 const TENTATIVE_DELIVERY_RX =
-  /\b(will\s+try|try\s+to|should\s+reach|might|maybe|koshish|probably|tentative)\b/i;
+  /(?<!\p{L})(?:will\s+try|try\s+to|should\s+reach|might|maybe|koshish|probably|tentative|shayad|शायद|confirm\s+nahi|p(?:a|u)kka\s+nahi|dekh\s+lenge|lagbhag)(?!\p{L})/iu;
+
+const NON_DELIVERY_CLAUSE_RX = /\b(?:freight|bhada|weight|wajan|rate|price|gst|tax|advance|credit)\b/i;
+const DELIVERY_CLAUSE_RX = /\b(?:deliver|delivery|dispatch|reach|arrival|pahunch|tak|ready|days?|din|oct|nov|dec|jan|feb|mar|apr|may|jun|jul|aug|sep)\b/i;
+
+function hasTentativeDeliveryClause(deliveryWording?: string | null, rawReplyText?: string | null): boolean {
+  if (deliveryWording && TENTATIVE_DELIVERY_RX.test(deliveryWording)) {
+    return true;
+  }
+  if (!rawReplyText) return false;
+  const clauses = rawReplyText.split(/[,;\n.]+/).map((c) => c.trim()).filter(Boolean);
+  for (const clause of clauses) {
+    if (!TENTATIVE_DELIVERY_RX.test(clause)) continue;
+    // Apply only to delivery clauses (skip purely freight/weight/price clauses)
+    if (NON_DELIVERY_CLAUSE_RX.test(clause) && !DELIVERY_CLAUSE_RX.test(clause)) {
+      continue;
+    }
+    return true;
+  }
+  return false;
+}
 
 function clearConflictFlag(flags: string[], prefix: string): string[] {
   return flags.filter((f) => !f.startsWith(`conflicting: ${prefix}`));
@@ -285,8 +305,7 @@ export function applySupplierReply(params: ApplySupplierReplyParams): ReplyPatch
   // Delivery merge (tentative wording never counts as confirmation)
   const isTentative =
     patch.deliveryTentative ||
-    TENTATIVE_DELIVERY_RX.test(patch.deliveryWording ?? "") ||
-    TENTATIVE_DELIVERY_RX.test(rawReplyText ?? "");
+    hasTentativeDeliveryClause(patch.deliveryWording, rawReplyText);
 
   if (isTentative) {
     if (patch.deliveryWording && updated.delivery.wording.status === "unknown") {

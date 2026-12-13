@@ -7,9 +7,11 @@ import {
   detectIntraQuoteRateConflict,
   extractQuotesBatch,
   getExtractionCacheSize,
+  isNoPriceQuote,
   normalizeCandidatePostExtract,
   normalizeQuoteInputs,
 } from "../agent/tools/extract_quote";
+import { candidateToSupplierQuote } from "../agent/lib/schemas";
 
 function makeCandidate(overrides: Partial<ExtractedQuoteCandidate> = {}): ExtractedQuoteCandidate {
   return {
@@ -377,5 +379,45 @@ describe("extract_quote batching, concurrency, and SHA-256 cache", () => {
     await expect(
       extractQuotesBatch([{ channel: "image", imageBase64: "bm90LWFuLWltYWdl" }])
     ).rejects.toThrow(/Unsupported image format/i);
+  });
+
+  it("STEP3: normalizes per-100/1000 rates, separates self-correction from live conflict, and detects no-price noise", () => {
+    const per1000 = normalizeCandidatePostExtract(
+      makeCandidate({ pricingBasis: "unknown", rate: 14500, rateRaw: "INR 14500 per 1000 boxes" }),
+      "INR 14500 per 1000 boxes"
+    );
+    expect(per1000.pricingBasis).toBe("per_piece");
+    expect(per1000.rate).toBe(14.5);
+    expect(per1000.rateRaw).toBe("INR 14500 per 1000 boxes");
+
+    const selfCorrected = normalizeCandidatePostExtract(
+      makeCandidate({ rate: 15.8, rateRaw: "15.80", conflictingFacts: ["rate: 15 vs 15.80"] }),
+      "rate 15... nahi nahi, 15 purana tha, ab 15.80 hai"
+    );
+    expect(selfCorrected.rate).toBe(15.8);
+    expect(selfCorrected.conflictingFacts).toEqual([]);
+    expect(selfCorrected.specNotes).toContain("15");
+
+    const twoLive = detectIntraQuoteRateConflict("3 ply 16 rupaye. Note: box rate Rs 17.50/pc");
+    expect(twoLive).toContain("₹16");
+    expect(twoLive).toContain("₹17.5");
+
+    const noiseQuote = candidateToSupplierQuote(
+      makeCandidate({
+        supplierName: null,
+        pricingBasis: "unknown",
+        rate: null,
+        rateRaw: null,
+        ply: null,
+        plyRaw: null,
+        dims: null,
+        dimsRaw: null,
+        freightCertainty: "unknown",
+        freightAmount: null,
+        freightRaw: null,
+      }),
+      { id: "q_noise", channel: "text" }
+    );
+    expect(isNoPriceQuote(noiseQuote)).toBe(true);
   });
 });

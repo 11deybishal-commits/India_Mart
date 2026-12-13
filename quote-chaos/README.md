@@ -129,14 +129,14 @@ See `.env.example` (names only — never commit real keys):
 
 ## Evaluation & Test Results
 
-- **Deterministic Unit Tests (`npm test`)**: 7 test files (`cost_engine.test.ts`, `deadline.test.ts`, `comparison_rules.test.ts`, `sanity_and_leak.test.ts`, `extract_and_retry.test.ts`, `itc_reply_split.test.ts`, `eight_scenarios.test.ts`), **57/57 tests passing** covering all 6 synthetic baseline calculations, MOQ 500 vs 1,000, GST 5%/12%/18%, paise half-up rounding, `Asia/Kolkata` calendar-day & `minDays`/`days` range deadline checks, quote expiry, prompt-injection detection, non-INR detection, cross-supplier leak blocking, SHA-256 extraction caching, concurrency cap (2), `1s/2s/4s` rate-limit backoff, ITC after-tax ranking, `GST_RATE_CHECK`, `cashOutlayToday`, supplier reply patching, split-order what-if scenarios, and the 8-case acceptance suite.
+- **Deterministic Unit Tests (`npm test`)**: 8 test files (`cost_engine.test.ts`, `deadline.test.ts`, `comparison_rules.test.ts`, `sanity_and_leak.test.ts`, `extract_and_retry.test.ts`, `itc_reply_split.test.ts`, `eight_scenarios.test.ts`, `quote_chaos_cases.test.ts`), **98/98 tests passing** (including 33/33 deterministic `quote_chaos_cases.json` cases and Step 2/Step 3 security, reply-patch, extraction, dimension, and non-INR/FOB unit tests).
 - **Typecheck (`npm run typecheck`)**: Passes with 0 errors.
-- **Production Build (`npx eve build`)**: Succeeds (9.95 MB output bundle built at `.output`).
-- **Live LLM Evals (`npm exec -- eve eval`)**: **3/3 evals passed, 27/27 gates passed** in `77.1s` on `gemini-2.5-flash` (`QC_NOW=2026-10-13`):
-  - `change_and_hinglish`: **passed** (7/7 gates, `13.5s`)
-  - `security_and_hitl`: **passed** (8/8 gates, `50.9s`, parked on `send_supplier_message` approval gate; transient provider error retried automatically)
-  - `seed_comparison`: **passed** (12/12 gates, `12.7s`)
-  - Token counts and before-vs-after model comparison: **not measured** (not included in `.eve/evals/.../summary.json`).
+- **Production Build (`npm run build` / `eve build`)**: Succeeds (10.1 MB output bundle built at `.output`).
+- **Live LLM Evals (`eve eval` core 3 evals, pre-fix baseline on `gemini:gemini-2.5-flash`, `QC_NOW=2026-10-13`)**: **3/3 evals passed, 27/27 gates passed** in `1m 20s` (`seed_comparison`, `security_and_hitl`, `change_and_hinglish`).
+- **53-Case Agent Eval Pack (`evals/pack_runner.eval.ts`, baseline on `gemini:gemini-2.5-flash`, `QC_NOW=2026-10-13`)**:
+  - Initial 17-case batch (`EXT-01..12`, `JDG-01..05`): **6 passed, 11 failed** (prior to harness/agent fixes).
+  - Remaining 36-case batch (`SEC-01..10`, `FUP-01..04`, `LANG-01..04`, `GST-01..04`, `CASH-01..02`, `RPL-01..04`, `SPL-01..03`, `JDG-06..10`): **25 passed, 5 failed, 6 errored** (3 timeouts, 2 stream/API errors, plus `JDG-08` stream drop).
+  - Post-fix live LLM re-run of the 3 core evals and 53-case pack was blocked by free-tier Gemini daily quota exhaustion (`HTTP 429 RESOURCE_EXHAUSTED` on `gemini-2.5-flash` and `gemini-2.5-flash-lite`, then `gemini-3-flash-preview`).
 
 ---
 

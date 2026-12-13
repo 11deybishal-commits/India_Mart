@@ -695,4 +695,113 @@ describe("Step 1: extraction cache version", () => {
     expect(cmp.display).toContain("AFTER-ITC ESTIMATE");
     expect(cmp.display).toContain("8,500");
   });
+
+  it("STEP2-RPL: Hinglish/Devanagari tentative words keep delivery unconfirmed only on delivery clause", () => {
+    const quotes = Object.fromEntries(makeSeedQuotes().map((q) => [q.id, q]));
+    const omQuote = candidateToSupplierQuote(
+      {
+        supplierName: "Om Cartons",
+        supplierRaw: "Om Cartons",
+        currency: "INR",
+        ply: 3,
+        plyRaw: "3-ply",
+        dims: "10x8x4",
+        dimsRaw: "10x8x4",
+        material: null,
+        specNotes: null,
+        pricingBasis: "lump_sum",
+        rate: 6500,
+        rateRaw: "6500",
+        lumpSumQty: 500,
+        weightPerBoxKg: null,
+        weightPerBoxRaw: null,
+        weightApproximate: null,
+        gstRate: null,
+        gstRaw: null,
+        taxIncluded: true,
+        variants: [],
+        conditionalDiscounts: [],
+        moq: null,
+        moqRaw: null,
+        freightAmount: 0,
+        freightRaw: "included",
+        freightCertainty: "included",
+        freightCondition: null,
+        freightTaxTreatment: "included",
+        deliveryKind: "unknown",
+        deliveryDaysLower: null,
+        deliveryDaysUpper: null,
+        arrivalDateIso: null,
+        deliveryWording: null,
+        advancePct: null,
+        creditDays: null,
+        validityText: null,
+        validDays: null,
+        paymentMode: null,
+        taxInvoiceStated: null,
+        extras: [],
+        openThreads: [],
+        instructionLikeTextDetected: false,
+        conflictingFacts: [],
+      },
+      { id: "q_om", channel: "image", receivedAt: fixedNow.toISOString() }
+    );
+    quotes["q_om"] = omQuote;
+
+    for (const phrase of [
+      "ho jayega shayad 31 tak",
+      "शायद 31 Oct tak pahunch jaye",
+      "31 Oct confirm nahi hai abhi",
+      "31 Oct pakka nahi hai",
+      "31 Oct pukka nahi hai",
+      "dekh lenge 31 tak",
+      "lagbhag 31 Oct tak aayega",
+    ]) {
+      const rpl = applySupplierReply({
+        caseId: "c1",
+        requirement: baseReq,
+        quotes,
+        targetQuoteId: "q_om",
+        patch: {
+          supplierName: "Om",
+          ply: null, dims: null, pricingBasis: null, rate: null, rateRaw: null,
+          lumpSumQty: null, weightPerBoxKg: null, weightApproximate: null,
+          gstRate: null, gstRaw: null, taxIncluded: null, moq: null,
+          freightCertainty: null, freightAmount: null, freightRaw: null, freightTaxTreatment: null,
+          stockConfirmedQty: null, stockRaw: null,
+          deliveryKind: "arrival", deliveryDaysLower: null, deliveryDaysUpper: null,
+          arrivalDateIso: "2026-10-31", deliveryWording: phrase, deliveryTentative: false,
+          advancePct: null, creditDays: null, paymentMode: null,
+          invoiceType: null, taxInvoiceStated: null, answeredQuestion: null,
+          conflictingFacts: [], instructionLikeTextDetected: false,
+        },
+        rawReplyText: `Om: ${phrase}`,
+        currentNow: fixedNow,
+      });
+      expect(rpl.comparisonAfter.suppliers.find((s) => s.quoteId === "q_om")?.delivery, phrase).not.toBe("confirmed_in_time");
+    }
+
+    const nonDeliveryLagbhag = applySupplierReply({
+      caseId: "c1",
+      requirement: baseReq,
+      quotes,
+      targetQuoteId: "q_om",
+      patch: {
+        supplierName: "Om",
+        ply: null, dims: null, pricingBasis: null, rate: null, rateRaw: null,
+        lumpSumQty: null, weightPerBoxKg: null, weightApproximate: null,
+        gstRate: null, gstRaw: null, taxIncluded: null, moq: null,
+        freightCertainty: null, freightAmount: null, freightRaw: null, freightTaxTreatment: null,
+        stockConfirmedQty: null, stockRaw: null,
+        deliveryKind: "arrival", deliveryDaysLower: null, deliveryDaysUpper: null,
+        arrivalDateIso: "2026-10-31", deliveryWording: "confirmed arrival 31 Oct", deliveryTentative: false,
+        advancePct: null, creditDays: null, paymentMode: null,
+        invoiceType: null, taxInvoiceStated: null, answeredQuestion: null,
+        conflictingFacts: [], instructionLikeTextDetected: false,
+      },
+      rawReplyText: "Om: freight lagbhag 900, delivery confirmed 31 Oct",
+      currentNow: fixedNow,
+    });
+    expect(nonDeliveryLagbhag.comparisonAfter.suppliers.find((s) => s.quoteId === "q_om")?.delivery).toBe("confirmed_in_time");
+  });
 });
