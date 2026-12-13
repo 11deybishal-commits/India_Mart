@@ -2,6 +2,7 @@ import { defineTool } from "eve/tools";
 import { z } from "zod";
 import { caseState } from "../lib/case_state";
 import { now } from "../lib/clock";
+import { parseDateOrNull, toIstDateString } from "../lib/deadline";
 import { DimensionsSchema, GstRegistrationSchema, type Requirement } from "../lib/schemas";
 
 export default defineTool({
@@ -80,10 +81,22 @@ export default defineTool({
     if (!req.deadline) missing.push("needed-by date (latest acceptable arrival)");
     if (!req.spec.ply) missing.push("ply / thickness");
 
+    let deadlineInPast = false;
+    let warning: string | undefined;
+    const todayIst = toIstDateString(now());
+    const parsedDeadline = parseDateOrNull(req.deadline);
+    if (parsedDeadline && toIstDateString(parsedDeadline) < todayIst) {
+      deadlineInPast = true;
+      warning = `Needed-by date (${req.deadline}) is already in the past (today is ${todayIst}). Ask the buyer to confirm an updated future date.`;
+    }
+
     return {
       caseId,
       requirement: req,
       missing,
+      todayIst,
+      deadlineInPast,
+      ...(warning ? { warning } : {}),
       totalCasesInSession: Object.keys(caseState.get().cases).length,
     };
   },

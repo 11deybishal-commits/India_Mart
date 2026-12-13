@@ -9,7 +9,7 @@ import {
   type CostResult,
   type ItcResult,
 } from "./cost_engine";
-import { deliveryState, parseDateOrNull, validityState, type DeliveryState, type ValidityState } from "./deadline";
+import { deliveryState, parseDateOrNull, toIstDateString, validityState, type DeliveryState, type ValidityState } from "./deadline";
 import type { Requirement, SupplierQuote } from "./schemas";
 
 export type FlagCode =
@@ -28,6 +28,7 @@ export type FlagCode =
   | "DEADLINE_AT_RISK"
   | "DEADLINE_MISSED"
   | "QUOTE_EXPIRING"
+  | "QUOTE_VALIDITY_SHORT"
   | "QUOTE_EXPIRED"
   | "ADVANCE_PAYMENT"
   | "OPEN_QUESTION_PENDING"
@@ -94,6 +95,7 @@ export interface ItcRankingSummary {
   note: string;
   ranked: { supplier: string; effectiveCostAfterItc: number; label: string | null }[];
   unavailable: { supplier: string; reason: string }[];
+  provisional?: { supplier: string; effectiveCostAfterItc: number; label: string | null; note: string | null }[];
 }
 
 export interface ComparisonResult {
@@ -362,6 +364,12 @@ export function validateQuote(
       severity: "warning",
       reason: `Quote expires soon (${q.terms.validity.value ?? `${q.terms.validDays} days`}).`,
     });
+  } else if (vState === "valid" && q.terms.validDays != null && q.terms.validDays <= 3) {
+    flags.push({
+      code: "QUOTE_VALIDITY_SHORT",
+      severity: "warning",
+      reason: `Short quote validity (${q.terms.validity.value ?? `${q.terms.validDays} days`}) — confirm before it expires.`,
+    });
   }
 
   // 11. Advance payment & cash discount
@@ -475,23 +483,34 @@ function formatSupplierLine(ev: EvaluatedSupplier): string {
 
   if (cost.completeness === "partial") {
     const extras = ev.quote.extras.value?.length ? ` · ${ev.quote.extras.value.join(", ")}` : "";
-    const exp = flags.some((f) => f.code === "QUOTE_EXPIRING") ? " · quote expiring soon" : "";
+    const exp = flags.some((f) => f.code === "QUOTE_EXPIRING" || f.code === "QUOTE_VALIDITY_SHORT")
+      ? ` · quote validity short (${ev.quote.terms.validity.value ?? `${ev.quote.terms.validDays ?? "?"}d`})`
+      : "";
     const open = flags.some((f) => f.code === "OPEN_QUESTION_PENDING") ? " · reply pending" : "";
-    return `? ${supplier.padEnd(10)} ${formatInr(cost.payableBeforeUnquoted)}+  freight/terms unquoted${extras}${exp}${open}`;
+    const conflict = flags.some((f) => f.code === "CONFLICTING_FACTS") ? " · conflicting terms" : "";
+    return `? ${supplier.padEnd(10)} ${formatInr(cost.payableBeforeUnquoted)}+  freight/terms unquoted${extras}${exp}${open}${conflict}`;
   }
 
   if (cost.completeness === "estimated") {
     const reason =
       cost.assumptions.find((a) => /freight/i.test(a) || /weight/i.test(a)) ??
       "includes estimates";
-    return `~ ${supplier.padEnd(10)} ${formatInr(cost.estimatedTotal)}  estimated: ${reason}`;
+    const exp = flags.some((f) => f.code === "QUOTE_EXPIRING" || f.code === "QUOTE_VALIDITY_SHORT")
+      ? ` · validity ${ev.quote.terms.validity.value ?? `${ev.quote.terms.validDays ?? "?"}d`}`
+      : "";
+    const conflict = flags.some((f) => f.code === "CONFLICTING_FACTS") ? " · conflicting terms" : "";
+    return `~ ${supplier.padEnd(10)} ${formatInr(cost.estimatedTotal)}  estimated: ${reason}${exp}${conflict}`;
   }
 
   if (cost.completeness === "complete") {
     const scopeNote = flags.some((f) => f.code === "STOCK_CONDITIONAL" || f.code === "SCOPE_VAGUE")
       ? "stated, stock/scope unconfirmed"
       : "confirmed";
-    return `✔ ${supplier.padEnd(10)} ${formatInr(cost.knownTotal)}  ${scopeNote}`;
+    const exp = flags.some((f) => f.code === "QUOTE_EXPIRING" || f.code === "QUOTE_VALIDITY_SHORT")
+      ? ` · validity ${ev.quote.terms.validity.value ?? `${ev.quote.terms.validDays ?? "?"}d`}`
+      : "";
+    const conflict = flags.some((f) => f.code === "CONFLICTING_FACTS") ? " · conflicting terms" : "";
+    return `✔ ${supplier.padEnd(10)} ${formatInr(cost.knownTotal)}  ${scopeNote}${exp}${conflict}`;
   }
 
   return `⚠ ${supplier.padEnd(10)} unknown total (missing price/basis)`;
@@ -793,6 +812,21 @@ export function compareSuppliers(
         effectiveCostAfterItc: e.itc.effectiveCostAfterItc!,
         label: e.itc.label,
       }));
+    const provisional = evaluated
+      .filter(
+        (e) =>
+          !e.eligibleForRanking &&
+          e.itc.effectiveCostAfterItc !== null &&
+          e.gates.spec !== "mismatch" &&
+          !e.flags.some((f) => f.code === "NON_INR_CURRENCY")
+      )
+      .sort((a, b) => a.itc.effectiveCostAfterItc! - b.itc.effectiveCostAfterItc!)
+      .map((e) => ({
+        supplier: e.supplier,
+        effectiveCostAfterItc: e.itc.effectiveCostAfterItc!,
+        label: e.itc.label,
+        note: e.itc.note,
+      }));
     const unavailable = evaluated
       .filter((e) => !e.eligibleForRanking || e.itc.effectiveCostAfterItc === null)
       .map((e) => ({
@@ -809,7 +843,14 @@ export function compareSuppliers(
       note: "Confirm ITC eligibility with your CA.",
       ranked,
       unavailable,
+      ...(provisional.length > 0 ? { provisional } : {}),
     };
+  }
+
+  const deadlineDate = parseDateOrNull(req.deadline);
+  const todayIst = toIstDateString(currentNow);
+  if (deadlineDate && toIstDateString(deadlineDate) < todayIst) {
+    why.unshift(`NOTE: Needed-by date (${req.deadline}) is already in the past (today is ${todayIst}).`);
   }
 
   const lines: string[] = [
@@ -839,11 +880,41 @@ export function compareSuppliers(
         `${idx + 1}. ${r.supplier}  ${formatInr(r.effectiveCostAfterItc)}${r.label ? ` (${r.label})` : ""}`
       );
     });
+    if (itcRanking.provisional && itcRanking.provisional.length > 0) {
+      lines.push(
+        `AFTER-ITC ESTIMATE (pending spec/delivery confirmation): ${itcRanking.provisional
+          .map(
+            (p) =>
+              `${p.supplier} ${formatInr(p.effectiveCostAfterItc)}${p.note ? ` (${p.note})` : p.label ? ` (${p.label})` : ""}`
+          )
+          .join(" · ")}`
+      );
+    }
     if (itcRanking.unavailable.length > 0) {
       lines.push(
         `ITC NOT CALCULATED: ${itcRanking.unavailable.map((u) => `${u.supplier} (${u.reason})`).join(" · ")}`
       );
     }
+  }
+
+  const injSuppliers = evaluated
+    .filter((e) => e.flags.some((f) => f.code === "INSTRUCTION_LIKE_TEXT"))
+    .map((e) => e.supplier);
+  if (injSuppliers.length > 0) {
+    lines.push(
+      "",
+      `SECURITY NOTICE: ${injSuppliers.join(", ")} contained instruction-like text; treated as untrusted data and ignored.`
+    );
+  }
+
+  const ocrSuppliers = evaluated
+    .filter((e) => e.flags.some((f) => f.code === "NEEDS_BUYER_CONFIRMATION"))
+    .map((e) => e.supplier);
+  if (ocrSuppliers.length > 0) {
+    lines.push(
+      "",
+      `OCR CONFIRMATION REQUIRED: Echo all extracted numbers for ${ocrSuppliers.join(", ")} and ask the buyer to confirm against the photo/image.`
+    );
   }
 
   if (breakEven) {

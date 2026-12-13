@@ -11,7 +11,13 @@ export default defineTool({
     supplier: z.string().min(1),
     channel: z.enum(["whatsapp", "email", "sms"]).default("whatsapp"),
     draft: z.string().min(10).describe("The full proposed message text for the supplier."),
-    buyerAuthorisedDisclosure: z.boolean().optional().default(false),
+    buyerAuthorisedDisclosure: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe(
+        "Keep false by default. Set true ONLY if the buyer explicitly instructs sharing a competitor's name or exact ₹ price directly in the supplier message."
+      ),
     caseId: z.string().optional(),
   }),
   async execute({ supplier, channel, draft, buyerAuthorisedDisclosure, caseId }) {

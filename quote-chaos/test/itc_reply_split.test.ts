@@ -635,4 +635,64 @@ describe("Step 1: extraction cache version", () => {
       computeQuoteCacheKey("whatsapp", "test", "reply")
     );
   });
+
+  it("surfaces provisional after-ITC estimates and QUOTE_VALIDITY_SHORT when spec/delivery gates block eligibility", () => {
+    const quoteShort = candidateToSupplierQuote(
+      {
+        supplierName: "Apex Packaging",
+        supplierRaw: "Apex Packaging",
+        currency: "INR",
+        ply: null,
+        plyRaw: null,
+        dims: "10x8x4",
+        dimsRaw: "10x8x4",
+        material: null,
+        specNotes: null,
+        pricingBasis: "per_piece",
+        rate: 15,
+        rateRaw: "₹15/pc",
+        lumpSumQty: null,
+        weightPerBoxKg: null,
+        weightPerBoxRaw: null,
+        weightApproximate: null,
+        gstRate: 0.18,
+        gstRaw: "+ 18% GST",
+        taxIncluded: false,
+        variants: [],
+        conditionalDiscounts: [],
+        moq: null,
+        moqRaw: null,
+        freightAmount: 1000,
+        freightRaw: "₹1,000 extra",
+        freightCertainty: "fixed",
+        freightCondition: null,
+        freightTaxTreatment: "unknown",
+        deliveryKind: "dispatch",
+        deliveryDaysLower: null,
+        deliveryDaysUpper: 4,
+        arrivalDateIso: null,
+        deliveryWording: "delivery 4 days",
+        advancePct: null,
+        creditDays: null,
+        validityText: "valid for 2 days",
+        validDays: 2,
+        paymentMode: null,
+        taxInvoiceStated: true,
+        invoiceType: "tax_invoice",
+        extras: [],
+        openThreads: [],
+        instructionLikeTextDetected: false,
+        conflictingFacts: [],
+      },
+      { id: "q_apex", channel: "text", receivedAt: fixedNow.toISOString() }
+    );
+
+    const cmp = compareSuppliers({ ...baseReq, gstRegistration: "regular" }, [quoteShort], fixedNow);
+    expect(cmp.suppliers[0].flags.some((f) => f.code === "QUOTE_VALIDITY_SHORT")).toBe(true);
+    expect(cmp.itcRanking?.ranked).toEqual([]);
+    expect(cmp.itcRanking?.provisional?.[0].supplier).toBe("Apex Packaging");
+    expect(cmp.itcRanking?.provisional?.[0].effectiveCostAfterItc).toBe(8500);
+    expect(cmp.display).toContain("AFTER-ITC ESTIMATE");
+    expect(cmp.display).toContain("8,500");
+  });
 });

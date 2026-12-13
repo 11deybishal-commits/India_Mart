@@ -66,6 +66,10 @@ export function isTransientProviderError(err: unknown): boolean {
   }
 
   const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  const name = err instanceof Error ? err.name : "";
+  if (name === "AI_InvalidResponseDataError" || /ended without a finish reason/i.test(msg)) {
+    return true;
+  }
   return /\b(429|500|502|503|504|529)\b|rate[- ]?limit|too many requests|tokens per (minute|day)|temporarily unavailable|overloaded|bad gateway|service unavailable|gateway timeout|fetch failed|network error|socket hang up|econnreset|etimedout/i.test(
     msg
   );
@@ -240,11 +244,16 @@ function getProvider(provider: string) {
   return getGroq();
 }
 
+function nonEmptyEnv(key: string): string | undefined {
+  const val = process.env[key]?.trim();
+  return val ? val : undefined;
+}
+
 export function pickModel(role: "main" | "analyst"): LanguageModel {
   const upper = role.toUpperCase();
   const provider =
-    process.env[`QC_${upper}_PROVIDER`] ?? process.env.QC_MAIN_PROVIDER ?? "groq";
-  const id = process.env[`QC_${upper}_MODEL`] ?? process.env.QC_MAIN_MODEL;
+    nonEmptyEnv(`QC_${upper}_PROVIDER`) ?? nonEmptyEnv("QC_MAIN_PROVIDER") ?? "groq";
+  const id = nonEmptyEnv(`QC_${upper}_MODEL`) ?? nonEmptyEnv("QC_MAIN_MODEL");
 
   if (!id) {
     return "openai/gpt-6-luna-fast";
@@ -254,8 +263,15 @@ export function pickModel(role: "main" | "analyst"): LanguageModel {
 }
 
 export function pickVisionModel(): LanguageModel {
-  const provider = process.env.QC_VISION_PROVIDER ?? process.env.QC_ANALYST_PROVIDER ?? "groq";
-  const id = process.env.QC_VISION_MODEL ?? process.env.QC_ANALYST_MODEL ?? process.env.QC_MAIN_MODEL;
+  const provider =
+    nonEmptyEnv("QC_VISION_PROVIDER") ??
+    nonEmptyEnv("QC_ANALYST_PROVIDER") ??
+    nonEmptyEnv("QC_MAIN_PROVIDER") ??
+    "groq";
+  const id =
+    nonEmptyEnv("QC_VISION_MODEL") ??
+    nonEmptyEnv("QC_ANALYST_MODEL") ??
+    nonEmptyEnv("QC_MAIN_MODEL");
   if (!id) {
     return "openai/gpt-6-luna-fast";
   }

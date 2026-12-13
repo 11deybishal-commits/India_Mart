@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { isTransientProviderError, withRateLimitBackoff } from "../agent/lib/models";
+import { isTransientProviderError, pickVisionModel, withRateLimitBackoff } from "../agent/lib/models";
 import type { ExtractedQuoteCandidate } from "../agent/lib/schemas";
 import {
   clearExtractionCache,
   computeQuoteCacheKey,
+  detectIntraQuoteRateConflict,
   extractQuotesBatch,
   getExtractionCacheSize,
+  normalizeCandidatePostExtract,
   normalizeQuoteInputs,
 } from "../agent/tools/extract_quote";
 
@@ -294,5 +296,86 @@ describe("extract_quote batching, concurrency, and SHA-256 cache", () => {
     expect(res.extractedQuotes[0].delivery.dispatchDays.value).toBe(5);
     expect(res.extractedQuotes[1].delivery.minDays).toBeUndefined();
     expect(res.extractedQuotes[1].delivery.dispatchDays.value).toBe(3);
+  });
+
+  it("normalizes per-unit rates like ₹45/roll and detects intra-quote rate conflicts", async () => {
+    const tapeCandidate = normalizeCandidatePostExtract(
+      makeCandidate({
+        pricingBasis: "unknown",
+        rate: 45,
+        rateRaw: "₹45/roll",
+      }),
+      "TapeMart quoted ₹45/roll + 18% GST"
+    );
+    expect(tapeCandidate.pricingBasis).toBe("per_piece");
+
+    const vagueCandidate = normalizeCandidatePostExtract(
+      makeCandidate({
+        pricingBasis: "unknown",
+        rate: 12,
+        rateRaw: "12 rupaye",
+      }),
+      "Sharma: Bhaiya rate 12 rupaye hai, lekin agar 5-ply chahiye toh 19."
+    );
+    expect(vagueCandidate.pricingBasis).toBe("unknown");
+    expect(vagueCandidate.conflictingFacts).toEqual([]);
+
+    const conflictText =
+      "Message 1 (Monday): 3-ply box rate ₹13/pc + 18% GST. Message 2 (Tuesday): Revised rate ₹14.50/pc + 18% GST.";
+    expect(detectIntraQuoteRateConflict(conflictText)).toContain("₹13 vs ₹14.5");
+
+    const res = await extractQuotesBatch(
+      [{ channel: "text", rawText: conflictText, supplierHint: "Metro Boxes" }],
+      {
+        generateCandidate: async () =>
+          makeCandidate({ supplierName: "Metro Boxes", rate: 14.5, rateRaw: "₹14.50/pc" }),
+      }
+    );
+    expect(res.extractedQuotes[0].pricing.rate.status).toBe("conflicting");
+    expect(res.extractedQuotes[0].flags.some((f) => f.startsWith("conflicting:"))).toBe(true);
+  });
+
+  it("validates image payloads, marks image quotes for buyer confirmation, and falls back on empty vision env", async () => {
+    const prevVis = process.env.QC_VISION_MODEL;
+    const prevAnalyst = process.env.QC_ANALYST_MODEL;
+    const prevProv = process.env.QC_VISION_PROVIDER;
+    try {
+      process.env.QC_VISION_MODEL = "";
+      process.env.QC_VISION_PROVIDER = "";
+      process.env.QC_ANALYST_MODEL = "gemini-2.5-flash";
+      const model = pickVisionModel();
+      expect(typeof model === "object" && model !== null).toBe(true);
+    } finally {
+      if (prevVis === undefined) delete process.env.QC_VISION_MODEL;
+      else process.env.QC_VISION_MODEL = prevVis;
+      if (prevAnalyst === undefined) delete process.env.QC_ANALYST_MODEL;
+      else process.env.QC_ANALYST_MODEL = prevAnalyst;
+      if (prevProv === undefined) delete process.env.QC_VISION_PROVIDER;
+      else process.env.QC_VISION_PROVIDER = prevProv;
+    }
+
+    expect(
+      isTransientProviderError(
+        Object.assign(new Error("Response stream ended without a finish reason."), {
+          name: "AI_InvalidResponseDataError",
+        })
+      )
+    ).toBe(true);
+
+    // 1x1 valid PNG base64
+    const tinyPngBase64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const imgRes = await extractQuotesBatch(
+      [{ channel: "image", imageBase64: tinyPngBase64, supplierHint: "Slip Co" }],
+      {
+        generateCandidate: async () => makeCandidate({ supplierName: "Slip Co", rate: 14 }),
+      }
+    );
+    expect(imgRes.extractedQuotes[0].channel).toBe("image");
+    expect(imgRes.extractedQuotes[0].needsBuyerConfirmation).toBe(true);
+
+    await expect(
+      extractQuotesBatch([{ channel: "image", imageBase64: "bm90LWFuLWltYWdl" }])
+    ).rejects.toThrow(/Unsupported image format/i);
   });
 });
